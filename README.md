@@ -1,0 +1,76 @@
+# SPV Video Player (X16 Movie Player)
+
+**A desktop player for SPV videos made by the X16 Movie Maker, that also plays ordinary video files through VLC.**
+Version 2.0 · MIT-0 licensed · by Anthony W. Henry
+
+`PLAYMOVIES-VID` plays every kind of **SPV** video the
+[X16 Movie Maker](https://github.com/ahenry3068/X16-MOVIEMAKER) makes (Commander X16,
+MS-DOS, Amiga and desktop-only), so you can watch them on a PC without an X16 or an
+emulator. It is written in [QB64-PE](https://github.com/QB64-Phoenix-Edition/QB64pe),
+with a graphical window built with InForm-PE.
+
+## Using it
+
+```
+PLAYMOVIES-VID [-PLAY] file [file ...]
+```
+
+- Plays **SPV** videos of every type the Maker makes: X16 sprite and bitmap, high bandwidth,
+  MS-DOS (13h, Mode X, 16 color), Amiga, and the desktop-only MJPG and WebP videos.
+- Plays ordinary video files (MP4, MKV, AVI, WebM, MOV, streams) through **VLC 3.x**.
+- Several files make a play list (Previous / Next).
+- Window with a menu bar, seek slider with elapsed and total time, buttons for Open, Info,
+  previous / back 10 s / Play-Pause / Stop / forward 10 s / next, full screen, mute and volume.
+- **Information page** with the file details (type, size, frame rate, audio, aspect) and a small live picture.
+- **Bookmarks:** stop in the middle and the next play resumes there (`.MARK` files for SPV,
+  the same format the X16 player uses).
+- **File > Write X16 .PRG player** writes a ready-to-run X16 program for the video.
+- Keys: Space play/pause, Left/Right seek, Up/Down volume, M mute, F full screen, Z zoom,
+  I information, O open, PgUp/PgDn previous/next, U/D/R frame rate up/down/reset (SPV), Esc leaves full screen, stops, and quits.
+
+The player's SPV, VLC and combined library code (`SPV-HANDLES.BM`, `VLC-HANDLES.BM`,
+`VID-HANDLES.BM`) is handle-based and can be included in your own QB64-PE programs.
+See `SPVHANDLES.MD` and `VLC-VID-GUIDE.MD`. VLC is loaded at run time, so no VLC SDK is needed.
+
+## Requirements
+
+- [QB64-PE](https://github.com/QB64-Phoenix-Edition/QB64pe) 4.5 or newer, to build.
+- For ordinary video files: the **VLC 3.x** runtime (its bitness must match the QB64-PE
+  build; VLC 4.x is not supported). SPV videos do not need VLC.
+
+## Build
+
+1. Open `PLAYMOVIES-VID.bas` in the QB64-PE IDE and compile, or from the command line:
+   `qb64pe -x PLAYMOVIES-VID.bas`.
+2. Use the `InForm/` folder from this repository: it holds a small patch to `InForm.ui` and
+   should not be replaced by a stock InForm.
+
+`tests85/` and `tests88/` hold small generators (`mk85.py`) and test programs for the
+MS-DOS video types, and `tests88/T88B4.SPV` is a generated 16 color test video.
+
+## The SPV format in brief
+
+An SPV file starts with a header (ID `SPRV`, video type, bits per pixel, frame rate,
+sizes, frame count, screen hint and other fields), followed by the frames. Each
+frame holds the picture (sprite or bitmap data), usually a palette, and an audio chunk
+sized so that audio and video stay in step. The video type number says what the
+file is: X16 sprite or bitmap video (standard or sector aligned "high bandwidth"),
+desktop video, MS-DOS video, Amiga video. A screen hint (4:3, 16:9, tall, or an exact
+aspect ratio) tells a player how to shape the picture. The full definition, with
+all video types, the header layout and the audio rate formulas, is in the VIDKIT repository.
+
+## Related repositories
+
+- **[X16-MOVIEMAKER](https://github.com/ahenry3068/X16-MOVIEMAKER):** the X16 Movie Maker, which makes SPV videos.
+- **[VIDKIT](https://github.com/ahenry3068/VIDKIT):** the X16 library that plays SPV videos, and the full SPV format documentation.
+- **[MSDOS-SPV-PLAYER](https://github.com/ahenry3068/MSDOS-SPV-PLAYER):** PLAYSPV, the MS-DOS player for VGA / Mode X videos.
+
+## Status
+
+Developed and compile-checked on Linux with QB64-PE. Windows builds use the same code but
+have not been tested yet.
+
+## License
+
+MIT-0 (MIT No Attribution) for the code in this repository. Third-party components keep their
+own licenses. See `LICENSE.md`.

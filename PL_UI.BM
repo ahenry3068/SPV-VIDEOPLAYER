@@ -1,0 +1,1448 @@
+' PL_UI.BM -- the InForm front end of the X16 Movie Player
+
+Dim Shared PL_STATE As Integer ' 0 stopped / idle, 1 playing, 2 paused
+Dim Shared PL_INFOVIEW As Integer
+Dim Shared PL_FS As Integer
+Dim Shared PL_SEEKDRAG As Integer
+Dim Shared PL_NEEDDRAW As Integer
+Dim Shared PL_T0 As Double
+Dim Shared PL_LASTTICK As Double
+Dim Shared PL_FSUNTIL As Double
+Dim Shared PL_LASTMX As Long, PL_LASTMY As Long
+Dim Shared PL_WINW As Long, PL_WINH As Long
+Dim Shared PL_MONOFONT As Long
+Dim Shared PL_LISTPOS As Integer
+Dim Shared PL_STARTED As Integer
+Dim Shared PL_BUSY As Integer
+Dim Shared PL_VOLDRAG As Integer
+Dim Shared PL_FINISHED As Integer
+Dim Shared PL_RELAYOUT As Double
+Dim Shared PL_VidTimer As Long
+Dim Shared INFL(1 To 80) As String
+Dim Shared INFV(1 To 80) As String
+Dim Shared INFN As Integer
+Dim Shared PL_INFOCACHE As Long
+Dim Shared PL_FRAMEDRAW As Integer
+Dim Shared PL_THSHOW As Integer
+Dim Shared PL_EXTRA1$
+Dim Shared PL_EXTRA2 As Integer
+Dim Shared PL_EXTRAFILE$
+Const PL_URL_MAX = 50
+
+Dim Shared PL_URLS(1 To PL_URL_MAX) As String ' saved URLs (the full address passed to VIDOPEN)
+Dim Shared PL_TITLES(1 To PL_URL_MAX) As String ' short titles ("" = show the URL)
+Dim Shared PL_URLCNT As Integer
+Dim Shared PL_TITLEURL$ ' URL whose short title goes in the title bar ...
+Dim Shared PL_TITLETXT$ ' ... and that title
+Dim Shared PL_URLOPEN As Integer ' the Open file or URL panel is showing
+Dim Shared PL_RESTW As Long, PL_RESTH As Long
+Dim Shared PL_RESTUNTIL As Double, PL_RESTLAST As Double
+Dim Shared PL_THX As Long, PL_THY As Long, PL_THW As Long, PL_THH As Long
+Dim Shared PL_RSZPEND As Integer
+Dim Shared PL_RSZT As Double
+Dim Shared PL_RSZDRAW As Double
+
+Const PL_MENUH = 22
+Const PL_STRIPH = 84
+Const PL_MINW = 860
+Const PL_MINH = 420
+
+' ---------------------------------------------------------------------------------
+'  small helpers
+' ---------------------------------------------------------------------------------
+Function PL_TimeStr$ (Secs As Double)
+    Dim S As Long, H As Long, M As Long
+    If Secs < 0 Then Secs = 0
+    S = Int(Secs)
+    H = S \ 3600: M = (S \ 60) Mod 60: S = S Mod 60
+    PL_TimeStr = _Trim$(Str$(H)) + ":" + Right$("0" + _Trim$(Str$(M)), 2) + ":" + Right$("0" + _Trim$(Str$(S)), 2)
+End Function
+
+Function PL_Commas$ (N As _Integer64)
+    Dim S$, R$
+    S$ = _Trim$(Str$(N))
+    Do While Len(S$) > 3
+        R$ = "," + Right$(S$, 3) + R$
+        S$ = Left$(S$, Len(S$) - 3)
+    Loop
+    PL_Commas = S$ + R$
+End Function
+
+Sub PL_Vis (id As Long, v As Integer)
+    Dim h As Integer
+    If v Then h = 0 Else h = -1
+    If Control(id).Hidden <> h Then Control(id).Hidden = h: Control(id).Redraw = True
+End Sub
+
+Sub PL_En (id As Long, v As Integer)
+    Dim d As Integer
+    If v Then d = 0 Else d = -1
+    If Control(id).Disabled <> d Then Control(id).Disabled = d: Control(id).Redraw = True
+End Sub
+
+Sub PL_Cap (id As Long, T$)
+    If Caption(id) <> T$ Then SetCaption id, T$
+End Sub
+
+' ---------------------------------------------------------------------------------
+'  layout.  Everything is placed by hand from the form size.
+' ---------------------------------------------------------------------------------
+Sub PL_Layout
+    Dim FW As Long, FH As Long, vt As Long, vh As Long, cx As Long, X As Long
+    FW = Control(PlayerIF).Width
+    FH = Control(PlayerIF).Height
+    If PL_FS Then vt = 0 Else vt = PL_MENUH
+    If PL_FS Then vh = FH Else vh = FH - PL_MENUH - PL_STRIPH
+    If vh < 20 Then vh = 20
+    Control(VideoPB).Left = 0: Control(VideoPB).Top = vt: Control(VideoPB).Width = FW: Control(VideoPB).Height = vh
+    Control(InfoPB).Left = 0: Control(InfoPB).Top = vt: Control(InfoPB).Width = FW: Control(InfoPB).Height = vh
+    Control(CtlFR).Left = 0: Control(CtlFR).Top = FH - PL_STRIPH: Control(CtlFR).Width = FW: Control(CtlFR).Height = PL_STRIPH
+    Control(TimeLB).Left = 8
+    Control(SeekSL).Left = 88: Control(SeekSL).Width = FW - 88 - 88: If Control(SeekSL).Width < 60 Then Control(SeekSL).Width = 60
+    Control(TotLB).Left = FW - 80
+    ' left group
+    Control(OpenBtn).Left = 8: Control(InfoBtn).Left = 76
+    ' centered transport row
+    cx = FW \ 2 - 168
+    Control(PrevBtn).Left = cx: cx = cx + 48
+    Control(RewBtn).Left = cx: cx = cx + 52
+    Control(PlayBtn).Left = cx: cx = cx + 80
+    Control(StopBtn).Left = cx: cx = cx + 60
+    Control(FFBtn).Left = cx: cx = cx + 52
+    Control(NextBtn).Left = cx
+    ' right group
+    Control(VolSL).Left = FW - 108
+    Control(MuteBtn).Left = FW - 108 - 60
+    Control(FullBtn).Left = FW - 108 - 60 - 88
+    If Not PL_RSZPEND Then PL_NEEDDRAW = _TRUE
+    Control(CtlFR).Redraw = True
+    If PL_URLOPEN Then PL_LayoutURL
+End Sub
+
+' ---------------------------------------------------------------------------------
+'  window size for the open video
+' ---------------------------------------------------------------------------------
+Sub PL_SetWindow (pw As Long, ph As Long)
+    Dim W As Long, H As Long, dh As Long
+    If PL_FS Then Exit Sub
+    dh = _DesktopHeight
+    If dh < 200 Then dh = 768
+    W = pw: If W < PL_MINW Then W = PL_MINW
+    H = PL_MENUH + ph + PL_STRIPH
+    If H < PL_MINH Then H = PL_MINH
+    Control(PlayerIF).Width = W
+    Control(PlayerIF).Height = H
+    PL_Layout
+End Sub
+
+Sub PL_FitWindow
+    Dim pw As Long, ph As Long, dh As Long, dw As Long
+    dh = _DesktopHeight: dw = _DesktopWidth
+    If dh < 200 Then dh = 768
+    If dw < 400 Then dw = 1024
+    If PLAY_AR < 1 Then
+        ph = Int(dh * .62)
+        pw = Int(ph * PLAY_AR)
+    Else
+        pw = 960
+        If pw > dw * .9 Then pw = Int(dw * .9)
+        ph = Int(pw / PLAY_AR)
+        If ph > dh * .62 Then ph = Int(dh * .62): pw = Int(ph * PLAY_AR)
+    End If
+    PL_SetWindow pw, ph
+End Sub
+
+Sub PL_Zoom
+    Dim cur As Long, dh As Long, I As Integer, want As Long, f(1 To 4) As Double
+    If PL_FS Or Not VIDEO_OPEN Then Exit Sub
+    dh = _DesktopHeight: If dh < 200 Then dh = 768
+    f(1) = .40: f(2) = .55: f(3) = .70: f(4) = .82
+    cur = Control(VideoPB).Height
+    want = Int(dh * f(1))
+    For I = 1 To 4
+        If Int(dh * f(I)) > cur + 8 Then want = Int(dh * f(I)): Exit For
+    Next
+    PL_SetWindow Int(want * PLAY_AR), want
+End Sub
+
+' ---------------------------------------------------------------------------------
+'  full screen
+' ---------------------------------------------------------------------------------
+Sub PL_SetMenus (v As Integer)
+    PL_Vis mnuFile, v: PL_Vis mnuPlay, v: PL_Vis mnuView, v: PL_Vis mnuVideo, v
+End Sub
+
+Sub PL_ToggleFS
+    Dim fw As Long, fh As Long
+    If PL_FS Then
+        _FullScreen _Off
+        PL_FS = _FALSE
+        PL_SetMenus _TRUE
+        PL_Vis CtlFR, _TRUE
+        _MouseShow
+        Control(PlayerIF).Width = PL_WINW
+        Control(PlayerIF).Height = PL_WINH
+        PL_RESTW = PL_WINW: PL_RESTH = PL_WINH
+        PL_RESTUNTIL = Timer + 2: PL_RESTLAST = Timer
+        PL_Layout
+        _Delay .1
+        PL_RELAYOUT = Timer + 1.2
+        PL_Cap FullBtn, "Full screen"
+        PL_Cap mnuFull, "Full screen"
+    Else
+        PL_WINW = Control(PlayerIF).Width: PL_WINH = Control(PlayerIF).Height
+        fw = _DesktopWidth: fh = _DesktopHeight
+        If fw < 640 Or fh < 480 Then fw = 1280: fh = 720
+        If fw > 1920 Then fh = Int(fh * 1920 / fw): fw = 1920
+        PL_FS = _TRUE
+        PL_SetMenus _FALSE
+        Control(PlayerIF).Width = fw
+        Control(PlayerIF).Height = fh
+        PL_Layout
+        _FullScreen _SquarePixels , _Smooth
+        PL_RELAYOUT = Timer + 1.2
+        PL_Vis CtlFR, _FALSE
+        PL_LASTMX = __UI_MouseLeft: PL_LASTMY = __UI_MouseTop
+        PL_FSUNTIL = Timer + 2.5
+        PL_Cap FullBtn, "Window"
+        PL_Cap mnuFull, "Leave full screen"
+    End If
+    PL_NEEDDRAW = _TRUE
+    PL_INFOVIEW = _FALSE
+    PL_ApplyView
+End Sub
+
+' ---------------------------------------------------------------------------------
+'  which picture area is shown
+' ---------------------------------------------------------------------------------
+Sub PL_ApplyView
+    PL_Vis VideoPB, (Not PL_INFOVIEW)
+    PL_Vis InfoPB, PL_INFOVIEW
+    If PL_INFOVIEW Then PL_Cap InfoBtn, "Video" Else PL_Cap InfoBtn, "Info"
+    PL_NEEDDRAW = _TRUE
+End Sub
+
+' ---------------------------------------------------------------------------------
+'  drawing
+' ---------------------------------------------------------------------------------
+Sub PL_EnsureCanvas (id As Long)
+    Dim W As Long, H As Long
+    W = Control(id).Width: H = Control(id).Height
+    If W < 1 Or H < 1 Then Exit Sub
+    If Control(id).HelperCanvas >= -1 Then
+        Control(id).HelperCanvas = _NewImage(W, H, 32)
+    ElseIf _Width(Control(id).HelperCanvas) <> W Or _Height(Control(id).HelperCanvas) <> H Then
+        _FreeImage Control(id).HelperCanvas
+        Control(id).HelperCanvas = _NewImage(W, H, 32)
+    End If
+End Sub
+
+' draw the current frame of the open video into the box (x1,y1)-(x2,y2) of the current _DEST
+Sub PL_PutVideo (X1 As Long, Y1 As Long, X2 As Long, Y2 As Long)
+    Dim Img As Long
+    Dim bw As Long, bh As Long, bx As Long, by As Long
+    Dim A As Double
+    If PV = 0 Then Exit Sub
+    If PV_IS_SPV Then
+        Img = VIDIMAGE(PV)
+        If Img >= -1 Then Exit Sub
+        ' the whole picture, in a box of the video's own shape
+        bw = X2 - X1 + 1: bh = Y2 - Y1 + 1
+        A = PLAY_AR
+        If bw / bh > A Then
+            bh = bh: bw = Int(bh * A)
+        Else
+            bw = bw: bh = Int(bw / A)
+        End If
+        bx = X1 + ((X2 - X1 + 1) - bw) \ 2
+        by = Y1 + ((Y2 - Y1 + 1) - bh) \ 2
+        _PutImage (bx, by)-(bx + bw - 1, by + bh - 1), Img, _Dest, , _Smooth
+    Else
+        VIDPUT PV, X1, Y1, X2, Y2
+    End If
+End Sub
+
+Sub PL_DrawVideo
+    Dim D As Long
+    If PL_INFOVIEW Or Control(VideoPB).Hidden Then Exit Sub
+    PL_EnsureCanvas VideoPB
+    If Control(VideoPB).HelperCanvas >= -1 Then Exit Sub
+    D = _Dest
+    BeginDraw VideoPB
+    Line (0, 0)-(_Width - 1, _Height - 1), _RGB32(0, 0, 0), BF
+    If VIDEO_OPEN Then PL_PutVideo 0, 0, _Width - 1, _Height - 1
+    EndDraw VideoPB
+    If D <> 0 Then _Dest D
+End Sub
+
+' file names with accents/dashes: plain ASCII look-alikes for the display only
+Function PL_Ascii$ (S$)
+    Dim i As Long, c As Long, n As Long, c2 As Long, c3 As Long, R$
+    Static MAP$
+    If MAP$ = "" Then MAP$ = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo/ouuuuypy"
+    n = Len(S$)
+    R$ = ""
+    i = 1
+    Do While i <= n
+        c = Asc(S$, i)
+        If c < 128 Then
+            R$ = R$ + Mid$(S$, i, 1): i = i + 1
+        ElseIf c = &HC3 And i < n Then
+            c2 = Asc(S$, i + 1)
+            If c2 >= &H80 And c2 <= &HBF Then R$ = R$ + Mid$(MAP$, c2 - &H80 + 1, 1) Else R$ = R$ + "?"
+            i = i + 2
+        ElseIf c = &HC2 And i < n Then
+            If Asc(S$, i + 1) = &HA0 Then R$ = R$ + " " Else R$ = R$ + "?"
+            i = i + 2
+        ElseIf c = &HE2 And i + 2 <= n Then
+            c2 = Asc(S$, i + 1): c3 = Asc(S$, i + 2)
+            If c2 = &H80 And (c3 = &H93 Or c3 = &H94 Or c3 = &H90 Or c3 = &H91) Then
+                R$ = R$ + "-"
+            ElseIf c2 = &H80 And (c3 = &H98 Or c3 = &H99) Then
+                R$ = R$ + "'"
+            ElseIf c2 = &H80 And (c3 = &H9C Or c3 = &H9D) Then
+                R$ = R$ + Chr$(34)
+            ElseIf c2 = &H80 And c3 = &HA6 Then
+                R$ = R$ + "..."
+            Else
+                R$ = R$ + "?"
+            End If
+            i = i + 3
+        ElseIf c = &HEF And i + 2 <= n Then
+            ' full-width forms (e.g. the full-width vertical bar) -> the plain ASCII character
+            c2 = Asc(S$, i + 1): c3 = Asc(S$, i + 2)
+            If c2 = &HBC And c3 >= &H81 And c3 <= &HBF Then
+                R$ = R$ + Chr$(&H21 + c3 - &H81)
+            ElseIf c2 = &HBD And c3 >= &H80 And c3 <= &H9E Then
+                R$ = R$ + Chr$(&H60 + c3 - &H80)
+            Else
+                R$ = R$ + "?"
+            End If
+            i = i + 3
+        ElseIf c >= &HF0 Then
+            R$ = R$ + "?": i = i + 4
+        ElseIf c >= &HE0 Then
+            R$ = R$ + "?": i = i + 3
+        ElseIf c >= &HC0 Then
+            R$ = R$ + "?": i = i + 2
+        Else
+            R$ = R$ + "?": i = i + 1
+        End If
+    Loop
+    PL_Ascii$ = R$
+End Function
+
+Sub PL_Row (L$, V$)
+    INFN = INFN + 1
+    INFL(INFN) = L$
+    INFV(INFN) = PL_Ascii$(V$)
+End Sub
+
+Sub PL_Blank
+    INFN = INFN + 1
+    INFL(INFN) = ""
+    INFV(INFN) = ""
+End Sub
+
+' header Extra byte 1:  J = JPEG frames, W = WebP frames, X = Desktop player only (X16 type), 0 = nothing special
+Sub PL_ReadExtra
+    Dim f As Integer, b As String * 1
+    PL_EXTRAFILE$ = VIDEO_FILE$
+    PL_EXTRA1$ = "": PL_EXTRA2 = -1
+    If Not PV_IS_SPV Then Exit Sub
+    If Not _FileExists(VIDEO_FILE$) Then Exit Sub
+    f = FreeFile
+    Open VIDEO_FILE$ For Binary Access Read As #f
+    If LOF(f) > 40 Then
+        Get #f, 26, b
+        If b >= "A" And b <= "Z" Then PL_EXTRA1$ = b
+        Get #f, 27, b
+        PL_EXTRA2 = Asc(b)
+    End If
+    Close #f
+End Sub
+
+Sub PL_BuildInfo
+    Dim T$
+    INFN = 0
+    If PL_EXTRAFILE$ <> VIDEO_FILE$ Then PL_ReadExtra
+    PL_Row "Name", PL_DispName$(VIDEO_FILE$)
+    PL_Blank
+    If PV_IS_SPV Then
+        T$ = _Trim$(Str$(PINFO.NumFrames)) + " frame "
+        If VIDEO_IS_SPRITE Then
+            T$ = T$ + "sprite based video"
+        ElseIf IS_MJPG Then
+            If PL_EXTRA1$ = "W" Then T$ = T$ + "WebP based video" Else T$ = T$ + "JPEG based video"
+        Else
+            T$ = T$ + "bitmap based video"
+        End If
+        PL_Row "Type", _Trim$(Str$(PINFO.VType)) + "   " + T$
+        If IS_VGA Then
+            T$ = "MS-DOS VGA"
+            If PINFO.VType = 88 And PINFO.BPP = 4 Then
+                T$ = T$ + "  (16 color, 4 bit planar)"
+            ElseIf PINFO.VType = 88 And PL_EXTRA1$ = "X" Then
+                If PL_EXTRA2 = 1 Then T$ = T$ + "  (Mode X 320 x 240)" Else T$ = T$ + "  (Mode X 320 x 200)"
+            ElseIf PINFO.VType = 88 Then
+                T$ = T$ + "  (Mode X)"
+            Else
+                T$ = T$ + "  (Mode 13h)"
+            End If
+            PL_Row "For", T$
+        ElseIf PL_EXTRA1$ = "X" And Not IS_MJPG Then
+            PL_Row "For", "Desktop player only"
+        End If
+        If PINFO.VType = 199 Then
+            If PINFO.Hint = "P" Then PL_Row "For", "Commodore Amiga (planar bitmap, PAL)" Else PL_Row "For", "Commodore Amiga (planar bitmap, NTSC)"
+        End If
+        If PINFO.VType >= 21 And PINFO.VType <= 28 Then PL_Row "Format", "High Bandwidth (SPI)"
+        If VIDEO_IS_PADDED Then PL_Row "Padding", "512 byte disk sector boundaries"
+        PL_Row "Play length", PL_TimeStr(PINFO.NumFrames / TRUE_FPS)
+        If USE_BOOKMARK Then
+            PL_Row "Bookmark", "frame #" + _Trim$(Str$(BOOKMARKED_FRAME)) + "   (" + PL_TimeStr(BOOKMARKED_FRAME / TRUE_FPS) + ")"
+            PL_Row "Remaining", PL_TimeStr((PINFO.NumFrames - BOOKMARKED_FRAME) / TRUE_FPS)
+        End If
+        PL_Blank
+        PL_Row "FPS byte", _Trim$(Str$(PINFO.FPSByte))
+        PL_Row "FPS encoded", Left$(_Trim$(Str$(VIDEO_FPS)), 6)
+        PL_Row "FPS playing", Left$(_Trim$(Str$(TRUE_FPS)), 7)
+        PL_Blank
+        If IS_MJPG Then
+            PL_Row "Color depth", "24 bpp (24 bit frames, no palette)"
+        Else
+            T$ = _Trim$(Str$(PINFO.BPP)) + " bpp"
+            If FULL_24BIT_PALETTE Then
+                T$ = T$ + "  (24 bit palette)"
+            ElseIf PINFO.VType = 199 Then
+                T$ = T$ + "  (12 bit Amiga palette)"
+            ElseIf IS_VGA Then
+                T$ = T$ + "  (18 bit palette)"
+            Else
+                T$ = T$ + "  (12 bit X16 palette)"
+            End If
+            PL_Row "Color depth", T$
+        End If
+        PL_Row "Frame resolution", _Trim$(Str$(PINFO.FrameW)) + " x " + _Trim$(Str$(PINFO.FrameH))
+        If PINFO.Hint = "A" Then PL_Row "Display aspect", Left$(_Trim$(Str$(PLAY_AR)), 6) + " : 1  (hint A)"
+        If IS_MJPG Then
+            PL_Row "Frame buffer", "variable"
+        Else
+            PL_Row "Frame buffer", _Trim$(Str$(VIDEO_FRAME_SIZE)) + " bytes"
+            PL_Row "Palette buffer", _Trim$(Str$(VIDEO_PALETTE_SIZE)) + " bytes"
+        End If
+        If VIDEO_IS_SPRITE Then
+            PL_Row "Sprite size", _Trim$(Str$(PINFO.SprW)) + " x " + _Trim$(Str$(PINFO.SprH))
+            PL_Row "Sprites", _Trim$(Str$(NUMBER_OF_SPRITES))
+        End If
+        PL_Blank
+        If AUDIO_IS_SEPERATE Then
+            PL_Row "Audio", "separate, " + PL_Commas(AUDIO_FILE_SIZE) + " bytes"
+        Else
+            PL_Row "Audio", "embedded"
+        End If
+        PL_Row "Audio frame size", PL_Commas(AUDIO_FRAME_SIZE) + " bytes"
+        If IS_16BIT Then T$ = "16" Else T$ = "8"
+        PL_Row "PCM", T$ + " bit, " + _Trim$(Str$(AUDIO_CHANNELS)) + " channel(s)"
+        If PINFO.RateFromFPS Then
+            PL_Row "Sample rate", PL_Commas(INPUT_SAMPLE_RATE) + " Hz  (from FPS)"
+        Else
+            PL_Row "Sample rate", PL_Commas(INPUT_SAMPLE_RATE) + " Hz  (VERA rate byte " + _Trim$(Str$(PINFO.VeraRate)) + ")"
+        End If
+    Else
+        T$ = UCase$(Mid$(GetFileExt(VIDEO_FILE$), 2))
+        If T$ = "" Then T$ = "STREAM"
+        PL_Row "Type", T$ + "   standard video (played by VLC)"
+        PL_Row "Play length", PL_TimeStr(PINFO.Length)
+        If USE_BOOKMARK Then
+            PL_Row "Bookmark", PL_TimeStr(BOOKMARK_SECS)
+            PL_Row "Remaining", PL_TimeStr(PINFO.Length - BOOKMARK_SECS)
+        End If
+        PL_Blank
+        If PINFO.FPSTrue > 0 Then PL_Row "FPS reported", Left$(_Trim$(Str$(PINFO.FPSTrue)), 7) Else PL_Row "FPS reported", "unknown"
+        PL_Row "Est. frames", _Trim$(Str$(PINFO.NumFrames))
+        PL_Blank
+        PL_Row "Frame resolution", _Trim$(Str$(PINFO.FrameW)) + " x " + _Trim$(Str$(PINFO.FrameH))
+        PL_Row "Aspect ratio", Left$(_Trim$(Str$(PLAY_AR)), 5) + " : 1"
+        If STD_FILE_SIZE > 0 Then PL_Row "File size", PL_Commas(STD_FILE_SIZE) + " bytes"
+    End If
+End Sub
+
+' wrap T$ into lines of at most MaxC characters (breaking at spaces, \ / _ - . when possible)
+Function PL_Wrap% (T$, MaxC As Long, Lines() As String)
+    Dim n As Integer, p As Long, q As Long, k As Long, R$
+    R$ = T$
+    n = 0
+    If MaxC < 8 Then MaxC = 8
+    Do
+        n = n + 1
+        If Len(R$) <= MaxC Or n >= 12 Then Lines(n) = R$: Exit Do
+        q = 0
+        For k = MaxC To MaxC \ 2 Step -1
+            p = InStr(" \/_-.", Mid$(R$, k, 1))
+            If p > 0 Then q = k: Exit For
+        Next
+        If q = 0 Then q = MaxC
+        Lines(n) = RTrim$(Left$(R$, q))
+        R$ = LTrim$(Mid$(R$, q + 1))
+        If R$ = "" Then Exit Do
+    Loop
+    PL_Wrap% = n
+End Function
+
+Sub PL_DrawInfo
+    Dim D As Long, I As Integer, J As Integer, cw As Long, ch As Long, X As Long, Y As Long
+    Dim tw As Long, th As Long, tx As Long, ty As Long, vx As Long, avail As Long, nl As Integer
+    Dim Wr(1 To 12) As String, full As Integer, showThumb As Integer
+    Dim maxR As Long, ax1 As Long, ax2 As Long, ay1 As Long, ay2 As Long, aw As Long, ah As Long, seenType As Integer
+    If Not PL_INFOVIEW Or Control(InfoPB).Hidden Then Exit Sub
+    PL_EnsureCanvas InfoPB
+    If Control(InfoPB).HelperCanvas >= -1 Then Exit Sub
+    full = PL_NEEDDRAW
+    D = _Dest
+    BeginDraw InfoPB
+    showThumb = (VIDEO_OPEN And _Width > 700)
+    If PL_INFOCACHE < -1 Then
+        If _Width(PL_INFOCACHE) <> _Width Or _Height(PL_INFOCACHE) <> _Height Then _FreeImage PL_INFOCACHE: PL_INFOCACHE = 0
+    End If
+    If PL_INFOCACHE >= -1 Then full = _TRUE
+    If full Then
+        PL_BuildInfo
+        Line (0, 0)-(_Width - 1, _Height - 1), _RGB32(24, 26, 32), BF
+        If PL_MONOFONT < -1 Then _Font PL_MONOFONT
+        _PrintMode _KeepBackground
+        cw = _PrintWidth("M"): ch = _FontHeight
+        If cw < 1 Then cw = 9
+        If ch < 8 Then ch = 18
+        X = 14: Y = 18
+        vx = X + 19 * cw
+        avail = _Width - 14 - vx
+        ty = 18
+        For I = 1 To INFN
+            If INFL(I) <> "" Then
+                Color _RGB32(140, 190, 255)
+                _PrintString (X + (17 - Len(INFL(I))) * cw, Y), INFL(I)
+                Color _RGB32(120, 120, 130)
+                _PrintString (X + 17 * cw, Y), ":"
+                nl = PL_Wrap%(INFV(I), avail \ cw, Wr())
+                Color _RGB32(255, 232, 130)
+                For J = 1 To nl
+                    If seenType Then
+                        If vx + Len(Wr(J)) * cw > maxR Then maxR = vx + Len(Wr(J)) * cw
+                    End If
+                    _PrintString (vx, Y), Wr(J)
+                    If J < nl Then Y = Y + ch + 2
+                Next
+            End If
+            Y = Y + ch + 4
+            If INFL(I) = "Type" Then
+                ty = Y + 15
+                ' below the Type line the text stays clear of the picture area on the right
+                seenType = _TRUE
+                maxR = vx
+                avail = 34 * cw
+            End If
+        Next
+        If showThumb Then
+            ' the picture fills the open area at the lower right (between the text and the right edge,
+            ' from 15 px below the Type line down to the bottom) in the video's own shape, centered
+            ax1 = maxR + 30: ax2 = _Width - 24
+            ay1 = ty: ay2 = _Height - 20
+            aw = ax2 - ax1: ah = ay2 - ay1
+            If aw < 60 Or ah < 60 Then
+                showThumb = _FALSE
+            Else
+                If aw / ah > PLAY_AR Then
+                    th = ah: tw = Int(th * PLAY_AR)
+                Else
+                    tw = aw: th = Int(tw / PLAY_AR)
+                End If
+                PL_THW = tw: PL_THH = th
+                PL_THX = ax1 + (aw - tw) \ 2
+                PL_THY = ay1 + (ah - th) \ 2
+            End If
+            PL_THSHOW = showThumb
+        End If
+        If PL_INFOCACHE < -1 Then _FreeImage PL_INFOCACHE
+        PL_INFOCACHE = _NewImage(_Width, _Height, 32)
+        _PutImage (0, 0), _Dest, PL_INFOCACHE
+    Else
+        _PutImage (0, 0), PL_INFOCACHE, _Dest
+    End If
+    ' a small picture of the video (it keeps playing here while the video plays)
+    If showThumb And PL_THSHOW Then
+        tx = PL_THX: ty = PL_THY: tw = PL_THW: th = PL_THH
+        Line (tx - 2, ty - 2)-(tx + tw + 1, ty + th + 1), _RGB32(90, 96, 110), B
+        Line (tx, ty)-(tx + tw - 1, ty + th - 1), _RGB32(0, 0, 0), BF
+        PL_PutVideo tx, ty, tx + tw - 1, ty + th - 1
+    End If
+    EndDraw InfoPB
+    If D <> 0 Then _Dest D
+End Sub
+
+Sub PL_Redraw
+    If PL_INFOVIEW Then PL_DrawInfo Else PL_DrawVideo
+    PL_NEEDDRAW = _FALSE
+    PL_FRAMEDRAW = _FALSE
+End Sub
+
+' ---------------------------------------------------------------------------------
+'  buttons / menus state
+' ---------------------------------------------------------------------------------
+Sub PL_UpdateUI
+    Dim hv As Integer
+    hv = VIDEO_OPEN
+    If PL_STATE = 1 And Not PL_INFOVIEW Then PL_Cap PlayBtn, "Pause" Else PL_Cap PlayBtn, "Play"
+    If PL_STATE = 1 And Not PL_INFOVIEW Then PL_Cap mnuPlayPause, "Pause" Else PL_Cap mnuPlayPause, "Play"
+    PL_En PlayBtn, hv: PL_En StopBtn, hv: PL_En RewBtn, hv: PL_En FFBtn, hv: PL_En SeekSL, hv
+    PL_En PrevBtn, (MULTI_PLAY And PL_LISTPOS > 0)
+    PL_En NextBtn, (MULTI_PLAY And PL_LISTPOS < VIDEO_FILE_COUNT - 1)
+    PL_En InfoBtn, hv
+    PL_En mnuPlayPause, hv: PL_En mnuStop, hv: PL_En mnuRew, hv: PL_En mnuFF, hv
+    PL_En mnuPrev, (MULTI_PLAY And PL_LISTPOS > 0)
+    PL_En mnuNext, (MULTI_PLAY And PL_LISTPOS < VIDEO_FILE_COUNT - 1)
+    PL_En mnuInfo, hv: PL_En mnuZoom, hv
+    PL_En mnuWritePrg, (hv And PV_IS_SPV)
+    PL_En mnuRemBM, (hv And USE_BOOKMARK)
+    PL_En mnuFpsUp, (hv And PV_IS_SPV): PL_En mnuFpsDn, (hv And PV_IS_SPV): PL_En mnuFpsReset, (hv And PV_IS_SPV)
+    If IS_MUTED Then PL_Cap MuteBtn, "Unmute": PL_Cap mnuMute, "Unmute" Else PL_Cap MuteBtn, "Mute": PL_Cap mnuMute, "Mute"
+    If VIDEO_LOOP_ON Then PL_Cap mnuLoop, "Loop: on" Else PL_Cap mnuLoop, "Loop: off"
+End Sub
+
+Sub PL_SetTitle
+    If Not VIDEO_OPEN Then SetCaption PlayerIF, "X16 Movie Player": Exit Sub
+    If MULTI_PLAY Then
+        SetCaption PlayerIF, "X16 Movie Player - " + _Trim$(Str$(PL_LISTPOS + 1)) + " of " + _Trim$(Str$(VIDEO_FILE_COUNT)) + ":  " + PL_CapName$(CURRENT_VIDEO_FILE$)
+    Else
+        SetCaption PlayerIF, "X16 Movie Player - " + PL_CapName$(CURRENT_VIDEO_FILE$)
+    End If
+End Sub
+
+' ---------------------------------------------------------------------------------
+'  bookmarks
+' ---------------------------------------------------------------------------------
+Sub PL_SaveBookmark
+    Dim MF$, BV As Double
+    If Not ENABLE_BOOKMARKING Or Not VIDEO_OPEN Or MULTI_PLAY Then Exit Sub
+    If PL_IsURL(VIDEO_FILE$) Then Exit Sub
+    If PL_STATE = 0 Then Exit Sub
+    If PV_IS_SPV Then BV = CURRENT_FRAME Else BV = CURRENT_SECS
+    If BV < 1 Then Exit Sub
+    MF$ = BOOKMARK_FILE$
+    If _FileExists(MF$) Then Kill MF$
+    Open MF$ For Binary As #11
+    DoubleToC64Float BV
+    Put #11, , FAC()
+    Close 11
+End Sub
+
+' ---------------------------------------------------------------------------------
+'  open / close
+' ---------------------------------------------------------------------------------
+Sub PL_Close
+    If PV <> 0 Then
+        PL_SaveBookmark
+        VIDCLOSE PV
+        PV = 0
+    End If
+    VIDEO_OPEN = _FALSE
+    PL_STATE = 0
+    CURRENT_FRAME = 0
+    CURRENT_SECS = 0
+End Sub
+
+' put the first picture of the video on the screen, silently (video is left paused at the start)
+Sub PL_PrimeFrame
+    Dim T As Double, Dummy As Integer
+    ' the picture shown is the bookmarked frame when there is a bookmark, else the first one
+    Dim Target As Double
+    Target = 0
+    If USE_BOOKMARK Then
+        If PV_IS_SPV Then Target = (BOOKMARKED_FRAME + .5) / TRUE_FPS Else Target = BOOKMARK_SECS
+    End If
+    If PV_IS_SPV Then
+        ' an SPV seek already draws the frame it lands on, so one seek is all that is needed
+        VIDSETPOS PV, Target
+        PL_NEEDDRAW = _TRUE
+        Exit Sub
+    End If
+    VIDVOL PV, 0
+    VIDSETPOS PV, Target
+    Dummy = VIDNEWFRAME(PV) ' throw away any picture left over from before
+    VIDPLAY PV
+    T = Timer
+    Do
+        _Delay .02
+        If Timer < T Then T = Timer
+    Loop Until (VIDNEWFRAME(PV) And Timer - T > .06) Or Timer - T > 1.2
+    VIDPAUSE PV
+    VIDSETPOS PV, 0
+    APPLY_VOLUME
+    PL_NEEDDRAW = _TRUE
+End Sub
+
+Function PL_Load% (F$)
+    PL_Close
+    VIDEO_FILE$ = F$
+    PL_Load = _FALSE
+    If Not OpenVideo(F$) Then
+        PL_UpdateUI: PL_SetTitle
+        Exit Function
+    End If
+    PL_Load = _TRUE
+    PL_FINISHED = _FALSE
+    PL_FitWindow
+    PL_PrimeFrame
+    PL_STATE = 0
+    PL_INFOVIEW = _TRUE
+    PL_ApplyView
+    PL_SetTitle
+    PL_UpdateUI
+    PL_NEEDDRAW = _TRUE
+End Function
+
+Sub PL_Play
+    Dim SeekTo As Single
+    If Not VIDEO_OPEN Then Exit Sub
+    PL_INFOVIEW = _FALSE
+    PL_ApplyView
+    If PL_STATE = 1 Then PL_UpdateUI: Exit Sub
+    If PL_STATE = 2 Then
+        If VIDEO_LOOP_ON Then VIDLOOP PV Else VIDPLAY PV
+    Else
+        If PL_FINISHED Then
+            VIDSETPOS PV, 0
+            PL_FINISHED = _FALSE
+        ElseIf USE_BOOKMARK Then
+            If PV_IS_SPV Then SeekTo = (BOOKMARKED_FRAME + .5) / TRUE_FPS Else SeekTo = BOOKMARK_SECS
+            USE_BOOKMARK = _FALSE
+            VIDSETPOS PV, SeekTo
+        End If
+        APPLY_VOLUME
+        If VIDEO_LOOP_ON Then VIDLOOP PV Else VIDPLAY PV
+    End If
+    PL_STATE = 1
+    PL_T0 = Timer
+    PL_NEEDDRAW = _TRUE
+    PL_UpdateUI
+End Sub
+
+Sub PL_Pause
+    If PL_STATE <> 1 Then Exit Sub
+    VIDPAUSE PV
+    PL_STATE = 2
+    PL_NEEDDRAW = _TRUE
+    PL_UpdateUI
+End Sub
+
+Sub PL_TogglePause
+    If Not VIDEO_OPEN Then Exit Sub
+    If PL_STATE = 1 Then PL_Pause Else PL_Play
+End Sub
+
+' the Play/Pause button: while the video plays in the Information screen it brings back the full picture
+Sub PL_PlayButton
+    If Not VIDEO_OPEN Then Exit Sub
+    If PL_STATE = 1 And PL_INFOVIEW Then
+        PL_INFOVIEW = _FALSE
+        PL_ApplyView
+        PL_UpdateUI
+    Else
+        PL_TogglePause
+    End If
+End Sub
+
+Sub PL_Stop
+    If Not VIDEO_OPEN Then Exit Sub
+    If PL_STATE <> 0 Then
+        PL_SaveBookmark
+        VIDPAUSE PV
+        VIDSETPOS PV, 0
+        PL_STATE = 0
+        CHECK_VIDEO_BOOKMARK
+        PL_PrimeFrame
+    End If
+    If PL_FS Then PL_ToggleFS
+    PL_INFOVIEW = _TRUE
+    PL_ApplyView
+    PL_UpdateUI
+End Sub
+
+Sub PL_SeekRel (Delta As Double)
+    Dim CurPos As Double, VLen As Double, S As Double
+    If Not VIDEO_OPEN Then Exit Sub
+    CurPos = VIDGETPOS(PV)
+    VLen = VIDLEN(PV)
+    S = CurPos + Delta
+    If S < 0 Then S = 0
+    If S > VLen - 2 Then S = VLen - 2
+    If S < 0 Then S = 0
+    VIDSETPOS PV, S
+    PL_NEEDDRAW = _TRUE
+End Sub
+
+Sub PL_Mute
+    If IS_MUTED Then
+        SYSTEM_VOLUME = SAVED_VOLUME
+        IS_MUTED = _FALSE
+    Else
+        SAVED_VOLUME = SYSTEM_VOLUME
+        SYSTEM_VOLUME = 0
+        IS_MUTED = _TRUE
+    End If
+    APPLY_VOLUME
+    PL_UpdateUI
+End Sub
+
+Sub PL_VolStep (D As Single)
+    If IS_MUTED Then IS_MUTED = _FALSE: SYSTEM_VOLUME = SAVED_VOLUME
+    SYSTEM_VOLUME = SYSTEM_VOLUME + D
+    If SYSTEM_VOLUME < 0 Then SYSTEM_VOLUME = 0
+    If SYSTEM_VOLUME > MAX_VOLUME Then SYSTEM_VOLUME = MAX_VOLUME
+    APPLY_VOLUME
+    PL_UpdateUI
+End Sub
+
+Sub PL_NextPrev (D As Integer)
+    Dim N As Integer, Wasplaying As Integer
+    If Not MULTI_PLAY Then Exit Sub
+    N = PL_LISTPOS + D
+    If N < 0 Or N > VIDEO_FILE_COUNT - 1 Then Exit Sub
+    PL_LISTPOS = N
+    CURRENT_VIDEO_NUMBER = N + 1
+    If PL_Load(MULTI_VID_NAMES(N)) Then PL_Play
+    PL_UpdateUI
+End Sub
+
+Sub PL_LoadFiles (Names$)
+    ' Names$ = one file, or several separated by |
+    Dim I As Integer, CC As Integer, TMP$, C$
+    VIDEO_FILE_COUNT = 1
+    For I = 1 To Len(Names$)
+        If Mid$(Names$, I, 1) = "|" Then VIDEO_FILE_COUNT = VIDEO_FILE_COUNT + 1
+    Next
+    ReDim MULTI_VID_NAMES(0 To VIDEO_FILE_COUNT - 1) As String
+    I = 0: TMP$ = ""
+    For CC = 1 To Len(Names$)
+        C$ = Mid$(Names$, CC, 1)
+        If C$ = "|" Then
+            MULTI_VID_NAMES(I) = TMP$: I = I + 1: TMP$ = ""
+        Else
+            TMP$ = TMP$ + C$
+        End If
+    Next
+    MULTI_VID_NAMES(I) = TMP$
+    PL_StartList
+End Sub
+
+Sub PL_StartList
+    PL_LISTPOS = 0
+    CURRENT_VIDEO_NUMBER = 1
+    If VIDEO_FILE_COUNT > 1 Then
+        MULTI_PLAY = _TRUE
+        GENERATE_VIDEO_LIST
+        If _MessageBox("Multiple files selected.", " PLAY ALL ? " + Chr$(13) + Chr$(13) + "(Video bookmarking is off while playing a list.)", "yesno", "question", 0) <> 1 Then
+            MULTI_PLAY = _FALSE
+            VIDEO_FILE_COUNT = 1
+            Exit Sub
+        End If
+        If PL_Load(MULTI_VID_NAMES(0)) Then PL_Play
+    Else
+        MULTI_PLAY = _FALSE
+        If PL_Load(MULTI_VID_NAMES(0)) Then
+            If AUTO_PLAY Then PL_Play
+        End If
+    End If
+    AUTO_PLAY = _FALSE
+    PL_UpdateUI
+End Sub
+
+Sub PL_OpenDialog
+    Dim F$, Filt$
+    Filt$ = "*.SPV|*.spv|*.MP4|*.mp4|*.MKV|*.mkv|*.AVI|*.avi|*.MOV|*.mov|*.WEBM|*.webm|*.M4V|*.m4v|*.WMV|*.wmv|*.MPG|*.mpg|*.MPEG|*.mpeg|*.FLV|*.flv|*.TS|*.ts|*.M2TS|*.m2ts|*.OGV|*.ogv|*.3GP|*.3gp"
+    F$ = _OpenFileDialog$("Movie Player - Select Video File(s) to Play", "", Filt$, "Video Files", -1)
+    If F$ = "" Then Exit Sub
+    If PL_FS Then PL_ToggleFS
+    AUTO_PLAY = _FALSE
+    PL_LoadFiles F$
+End Sub
+
+' True for an Internet address (http://, https://, rtsp:// ...).
+Function PL_IsURL% (F$)
+    PL_IsURL = (InStr(F$, "://") > 0)
+End Function
+
+' Name to show for a video: the file name, or the last part of a URL (without ?query).
+Function PL_DispName$ (F$)
+    Dim T$, P As Long
+    If Not PL_IsURL(F$) Then
+        PL_DispName = GetFileName(F$) + GetFileExt(F$)
+        Exit Function
+    End If
+    T$ = F$
+    P = InStr(T$, "?")
+    If P > 0 Then T$ = Left$(T$, P - 1)
+    For P = Len(T$) To 1 Step -1
+        If Mid$(T$, P, 1) = "/" Then Exit For
+    Next
+    If P > 0 And P < Len(T$) Then T$ = Mid$(T$, P + 1)
+    PL_DispName = T$
+End Function
+
+' ---------------------------------------------------------------------------------
+'  Open file or Internet URL: a panel with a list of saved URLs and a text box.
+'  Saved URLs live in a flat text file, one per line:   Short Title, URL   (or just  URL):
+'       Windows:     %APPDATA%\X16MoviePlayer\urls.txt
+'       Linux/Mac:   $XDG_CONFIG_HOME/x16movieplayer/urls.txt   (default ~/.config/x16movieplayer/urls.txt)
+'  The title is shown in the list; the whole URL is what gets opened. Lines that are empty or
+'  start with # are ignored, so the file can be edited by hand.
+' ---------------------------------------------------------------------------------
+Function PL_ConfigDir$
+    Dim B$
+    $If WINDOWS Then
+        B$ = Environ$("APPDATA")
+        If B$ = "" Then B$ = Environ$("USERPROFILE")
+        If B$ = "" Then B$ = "."
+        If Right$(B$, 1) <> "\" Then B$ = B$ + "\"
+        PL_ConfigDir = B$ + "X16MoviePlayer\"
+    $Else
+        B$ = Environ$("XDG_CONFIG_HOME")
+        If B$ = "" Then
+            B$ = Environ$("HOME")
+            If B$ = "" Then B$ = "."
+            If Right$(B$, 1) <> "/" Then B$ = B$ + "/"
+            B$ = B$ + ".config/"
+        ElseIf Right$(B$, 1) <> "/" Then
+            B$ = B$ + "/"
+        End If
+        PL_ConfigDir = B$ + "x16movieplayer/"
+    $End If
+End Function
+
+' create every folder of a path that ends in a slash
+Sub PL_MakePath (P$)
+    Dim I As Long, S$, C$
+    For I = 2 To Len(P$)
+        C$ = Mid$(P$, I, 1)
+        If C$ = "/" Or C$ = "\" Then
+            S$ = Left$(P$, I - 1)
+            If Len(S$) > 1 And Right$(S$, 1) <> ":" And Right$(S$, 1) <> "/" And Right$(S$, 1) <> "\" Then
+                If Not _DirExists(S$) Then MkDir S$
+            End If
+        End If
+    Next
+End Sub
+
+' name for the title bar: the saved short title of a URL, else the file name / last part of the URL
+Function PL_CapName$ (F$)
+    If PL_TITLETXT$ <> "" And F$ = PL_TITLEURL$ Then
+        PL_CapName = PL_TITLETXT$
+    Else
+        PL_CapName = PL_DispName$(F$)
+    End If
+End Function
+
+' split one line of urls.txt:  "Short Title, URL"  or  "URL".  The title is whatever comes before
+' the first comma, but only if that part is not itself an address (URLs may contain commas).
+Sub PL_UrlParse (L$, Ti$, U$)
+    Dim P As Long
+    Ti$ = "": U$ = L$
+    P = InStr(L$, ",")
+    If P > 0 Then
+        If InStr(Left$(L$, P - 1), "://") = 0 Then
+            Ti$ = _Trim$(Left$(L$, P - 1))
+            U$ = _Trim$(Mid$(L$, P + 1))
+        End If
+    End If
+End Sub
+
+Function PL_UrlFile$
+    PL_UrlFile = PL_ConfigDir$ + "urls.txt"
+End Function
+
+
+DEFURLS:
+DATA "Vlc Demo/Promo","https://images.videolan.org/images/vlc-player.mp4"
+DATA "Strongman League","https://rightsboosterltd-scl-1-be.samsung.wurl.tv/playlist.m3u8"
+DATA "Just for Laughs", "https://distributionsjustepourrire-justforlaughsgags-1-be.samsung.wurl.tv/playlist.m3u8"
+DATA "Tears of Steel", "https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8"
+DATA "Big Buck Bunny", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
+DATA "LAST","DONE"
+
+' make sure the folder and a starter file exist (the file is only created, never overwritten)
+Sub PL_UrlEnsureFile
+    Dim PL_URL_DEFTITLE As String
+    Dim PL_URL_DEFAULT As String
+    Dim F As Integer, D$
+    D$ = PL_ConfigDir$
+    If _FileExists(PL_UrlFile$) Then Exit Sub
+    PL_MakePath D$
+    If Not _DirExists(D$) Then Exit Sub
+    F = FreeFile
+    Open PL_UrlFile$ For Output As #F
+    Print #F, "# X16 Movie Player - saved video URLs."
+    Print #F, "# One per line:   Short Title, URL      or just:   URL"
+    Print #F, "# The short title (no commas) is what the Open URL list shows; the whole URL is what gets opened."
+    Print #F, "# Empty lines and lines starting with # are ignored. You can edit this file by hand."
+    Restore DEFURLS
+    DO
+      READ PL_URL_DEFTITLE
+      READ PL_URL_DEFAULT
+      If PL_URL_DEFTITLE <> "LAST" Or PL_URL_DEFAULT <> "DONE" Then
+         Print #F, PL_URL_DEFTITLE + ", " + PL_URL_DEFAULT
+      End If
+    Loop Until PL_URL_DEFTITLE = "LAST"
+    Close #F
+End Sub
+
+Sub PL_UrlLoad
+    Dim F As Integer, L$, Ti$, U$
+    PL_UrlEnsureFile
+    PL_URLCNT = 0
+    If _FileExists(PL_UrlFile$) Then
+        F = FreeFile
+        Open PL_UrlFile$ For Input As #F
+        Do While Not EOF(F)
+            Line Input #F, L$
+            L$ = _Trim$(L$)
+            If Right$(L$, 1) = Chr$(13) Then L$ = _Trim$(Left$(L$, Len(L$) - 1))
+            If L$ <> "" And Left$(L$, 1) <> "#" And PL_URLCNT < PL_URL_MAX Then
+                PL_UrlParse L$, Ti$, U$
+                If U$ <> "" Then
+                    PL_URLCNT = PL_URLCNT + 1
+                    PL_URLS(PL_URLCNT) = U$
+                    PL_TITLES(PL_URLCNT) = Ti$
+                End If
+            End If
+        Loop
+        Close #F
+    End If
+End Sub
+
+' add one line to the end of the file (everything already in it, comments included, stays)
+Sub PL_UrlAppend (Ti$, U$)
+    Dim F As Integer, T$
+    PL_UrlEnsureFile
+    If Not _FileExists(PL_UrlFile$) Then Exit Sub
+    T$ = _Trim$(Ti$)
+    Do While InStr(T$, ",") > 0
+        T$ = Left$(T$, InStr(T$, ",") - 1) + " " + Mid$(T$, InStr(T$, ",") + 1)
+    Loop
+    T$ = _Trim$(T$)
+    F = FreeFile
+    Open PL_UrlFile$ For Append As #F
+    If T$ <> "" Then Print #F, T$ + ", " + U$ Else Print #F, U$
+    Close #F
+End Sub
+
+' remove the lines of the file that hold URL U$ (all other lines, comments included, are kept)
+Sub PL_UrlRemoveLine (U$)
+    Dim F As Integer, L$, Ti$, U2$, N As Long, I As Long
+    ReDim Keep(1 To 1) As String
+    If Not _FileExists(PL_UrlFile$) Then Exit Sub
+    F = FreeFile
+    Open PL_UrlFile$ For Input As #F
+    Do While Not EOF(F)
+        Line Input #F, L$
+        If Right$(L$, 1) = Chr$(13) Then L$ = Left$(L$, Len(L$) - 1)
+        U2$ = ""
+        If _Trim$(L$) <> "" And Left$(_Trim$(L$), 1) <> "#" Then PL_UrlParse _Trim$(L$), Ti$, U2$
+        If U2$ <> U$ Then
+            N = N + 1
+            ReDim _Preserve Keep(1 To N) As String
+            Keep(N) = L$
+        End If
+    Loop
+    Close #F
+    F = FreeFile
+    Open PL_UrlFile$ For Output As #F
+    For I = 1 To N
+        Print #F, Keep(I)
+    Next
+    Close #F
+End Sub
+
+Sub PL_UrlFillList
+    Dim I As Integer
+    ResetList UrlDD
+    For I = 1 To PL_URLCNT
+        If PL_TITLES(I) <> "" Then AddItem UrlDD, PL_TITLES(I) Else AddItem UrlDD, PL_URLS(I)
+    Next
+    Control(UrlDD).Value = 0
+End Sub
+
+Sub PL_LayoutURL
+    Dim FW As Long, FH As Long, W As Long, H As Long
+    FW = Control(PlayerIF).Width: FH = Control(PlayerIF).Height
+    W = 560: H = 176
+    If W > FW - 16 Then W = FW - 16
+    Control(UrlFR).Width = W: Control(UrlFR).Height = H
+    Control(UrlFR).Left = (FW - W) \ 2
+    Control(UrlFR).Top = PL_MENUH + (FH - PL_MENUH - PL_STRIPH - H) \ 2
+    If Control(UrlFR).Top < PL_MENUH + 4 Then Control(UrlFR).Top = PL_MENUH + 4
+    Control(UrlLB1).Width = W - 24: Control(UrlLB2).Width = W - 24
+    Control(UrlDD).Width = W - 96: Control(UrlTB).Width = W - 96
+    Control(UrlCancel).Left = W - 12 - 80
+    Control(UrlOK).Left = W - 12 - 80 - 8 - 80
+    Control(UrlFR).Redraw = True
+End Sub
+
+Sub PL_OpenURLDialog
+    If PL_FS Then PL_ToggleFS
+    PL_UrlLoad
+    PL_UrlFillList
+    If PL_URLCNT > 0 Then Text(UrlTB) = PL_URLS(1): Control(UrlDD).Value = 1 Else Text(UrlTB) = ""
+    Control(UrlTB).Redraw = True
+    PL_URLOPEN = _TRUE
+    PL_LayoutURL
+    PL_Vis UrlFR, _TRUE
+    SetFocus UrlTB
+End Sub
+
+Sub PL_UrlClose
+    PL_URLOPEN = _FALSE
+    PL_Vis UrlFR, _FALSE
+    PL_NEEDDRAW = _TRUE
+End Sub
+
+' choosing an entry in the list copies it to the text box
+Sub PL_UrlPick
+    Dim N As Long
+    N = Control(UrlDD).Value
+    If N < 1 Or N > PL_URLCNT Then Exit Sub
+    Text(UrlTB) = PL_URLS(N)
+    Control(UrlTB).Redraw = True
+End Sub
+
+' remove the entry selected in the list from the saved file
+Sub PL_UrlForget
+    Dim N As Long
+    N = Control(UrlDD).Value
+    If N < 1 Or N > PL_URLCNT Then Exit Sub
+    PL_UrlRemoveLine PL_URLS(N)
+    PL_UrlLoad
+    PL_UrlFillList
+End Sub
+
+' a URL that played and is not in the saved list yet: offer to keep it
+Sub PL_UrlOfferSave (U$)
+    Dim I As Integer, Ti$
+    PL_UrlLoad
+    For I = 1 To PL_URLCNT
+        If PL_URLS(I) = U$ Then Exit Sub
+    Next
+    If PL_URLCNT >= PL_URL_MAX Then Exit Sub
+    If _MessageBox("Save this URL?", "Add this address to your saved URL list?" + Chr$(13) + Chr$(13) + U$ + Chr$(13) + Chr$(13) + "(" + PL_UrlFile$ + ")", "yesno", "question", 1) <> 1 Then Exit Sub
+    ' a short title is optional: clear the box to show the whole URL in the list
+    Ti$ = _InputBox$("Short title", "Short title for the list (clear it to show the whole URL):", PL_DispName$(U$) + " ")
+    PL_UrlAppend Ti$, U$
+    If _Trim$(Ti$) <> "" Then
+        PL_TITLEURL$ = U$: PL_TITLETXT$ = _Trim$(Ti$)
+        PL_SetTitle
+    End If
+End Sub
+
+' the Open button / Enter
+Sub PL_UrlGo
+    Dim T$, I As Integer
+    T$ = _Trim$(Text(UrlTB))
+    If Len(T$) > 1 Then
+        If Left$(T$, 1) = Chr$(34) And Right$(T$, 1) = Chr$(34) Then T$ = _Trim$(Mid$(T$, 2, Len(T$) - 2))
+    End If
+    If T$ = "" Then Exit Sub
+    PL_UrlClose
+    PL_TITLEURL$ = "": PL_TITLETXT$ = ""
+    For I = 1 To PL_URLCNT
+        If PL_URLS(I) = T$ And PL_TITLES(I) <> "" Then PL_TITLEURL$ = T$: PL_TITLETXT$ = PL_TITLES(I)
+    Next
+    AUTO_PLAY = _FALSE
+    VIDEO_FILE_COUNT = 1
+    ReDim MULTI_VID_NAMES(0 To 0) As String
+    MULTI_VID_NAMES(0) = T$
+    PL_StartList
+    If VIDEO_OPEN And PL_IsURL(T$) Then
+        If VIDEO_FILE$ = T$ Then PL_UrlOfferSave T$
+    End If
+End Sub
+
+Sub PL_WritePRG
+    If Not VIDEO_OPEN Or Not PV_IS_SPV Then Exit Sub
+    WriteX16Player
+    _MessageBox "X16 player written", GetFileName(VIDEO_FILE$) + ".PRG  (X16 executable player) was written next to the video.", "info"
+End Sub
+
+Sub WriteX16Player ()
+    Dim BASENAME$, pfname$
+    Dim b As _Unsigned _Byte
+    Dim I As Integer
+    BASENAME$ = UCase$(GetFileName(VIDEO_FILE$))
+    pfname$ = GetFilePath(VIDEO_FILE$) + BASENAME$ + ".PRG"
+    If _FileExists(pfname$) Then Kill pfname$
+    _WriteFile pfname$, _Embedded$("x16player")
+    Open pfname$ For Binary As #11
+    Seek #11, &H2E
+    For I = 1 To Len(BASENAME$)
+        b = Asc(Mid$(BASENAME$, I, 1))
+        Put #11, , b
+    Next
+    b = 0
+    Put #11, , b
+    Close 11
+End Sub
+
+Sub PL_Quit
+    If PL_FS Then _FullScreen _Off
+    PL_Close
+    System
+End Sub
+
+' ---------------------------------------------------------------------------------
+'  the per-loop work
+' ---------------------------------------------------------------------------------
+Sub PL_Tick
+    Dim K As Long, CurPos As Double, VLen As Double, mx As Long, my As Long
+    Dim ctrl As Integer, p As Long, V As Single
+    If Not PL_STARTED Or PL_BUSY Then Exit Sub
+    PL_BUSY = _TRUE
+
+    ' the window manager may need a moment after a full screen change
+    If PL_RELAYOUT > 0 Then
+        If Timer < PL_RELAYOUT Then PL_Layout Else PL_RELAYOUT = 0
+    End If
+
+    ' ---- after leaving full screen the window manager may bring the window back maximized:
+    '      keep asking for the size it had before full screen for a moment
+    If PL_RESTUNTIL > 0 Then
+        If Timer > PL_RESTUNTIL Then
+            PL_RESTUNTIL = 0
+        ElseIf Not PL_FS And Timer - PL_RESTLAST > .3 Then
+            PL_RESTLAST = Timer
+            If Control(PlayerIF).Width <> PL_RESTW Or Control(PlayerIF).Height <> PL_RESTH Then
+                Control(PlayerIF).Width = PL_RESTW
+                Control(PlayerIF).Height = PL_RESTH
+                PL_RSZPEND = _FALSE
+                PL_Layout
+            End If
+        End If
+    End If
+
+    ' ---- window being resized by the mouse: wait until it has settled
+    If PL_RSZPEND Then
+        If Timer < PL_RSZT Then
+            If Timer - PL_RSZDRAW > .15 Then PL_RSZDRAW = Timer: PL_NEEDDRAW = _TRUE
+        Else
+            PL_RSZPEND = _FALSE
+            If Not PL_FS Then
+                If Control(PlayerIF).Width < PL_MINW Then Control(PlayerIF).Width = PL_MINW
+                If Control(PlayerIF).Height < PL_MINH Then Control(PlayerIF).Height = PL_MINH
+            End If
+            PL_Layout
+            PL_NEEDDRAW = _TRUE
+        End If
+    End If
+
+    ' ---- keys
+    K = __UI_KeyHit
+    If PL_URLOPEN Then
+        ' typing in the Open URL panel: no player shortcuts
+        If __UI_ActiveDropdownList = 0 Then
+            If K = _KEY_ESC Then PL_UrlClose
+            If K = 13 Then PL_UrlGo
+        End If
+    ElseIf K > 0 Then
+        Select Case K
+            Case 32: PL_TogglePause
+            Case _KEY_ESC
+                If PL_FS Then
+                    PL_ToggleFS
+                ElseIf PL_INFOVIEW And PL_STATE <> 0 Then
+                    PL_ToggleInfo
+                ElseIf PL_STATE <> 0 Then
+                    PL_Stop
+                Else
+                    PL_Quit
+                End If
+            Case _KEY_RIGHT: PL_SeekRel 4
+            Case _KEY_LEFT: PL_SeekRel -4
+            Case _KEY_UP: PL_VolStep 2
+            Case _KEY_DOWN: PL_VolStep -4
+            Case _KEY_PAGEUP: PL_NextPrev -1
+            Case _KEY_PAGEDOWN: PL_NextPrev 1
+            Case Asc("m"), Asc("M"): PL_Mute
+            Case Asc("f"), Asc("F"): PL_ToggleFS
+            Case Asc("z"), Asc("Z"): PL_Zoom
+            Case Asc("i"), Asc("I"): PL_ToggleInfo
+            Case Asc("o"), Asc("O"): PL_OpenDialog
+            Case Asc("u"), Asc("U"): PL_Fps 1
+            Case Asc("d"), Asc("D"): PL_Fps -1
+            Case Asc("r"), Asc("R"): PL_Fps 0
+        End Select
+    End If
+
+    ' ---- volume slider
+    If __UI_MouseDownOnID = VolSL Then
+        PL_VOLDRAG = _TRUE
+        If Control(VolSL).Value <> Int(SYSTEM_VOLUME) Then
+            IS_MUTED = _FALSE
+            SYSTEM_VOLUME = Control(VolSL).Value
+            APPLY_VOLUME
+            PL_UpdateUI
+        End If
+    ElseIf Control(VolSL).Value <> Int(SYSTEM_VOLUME) Then
+        PL_VOLDRAG = _FALSE
+        Control(VolSL).Value = Int(SYSTEM_VOLUME)
+    End If
+
+    ' ---- seek slider
+    If VIDEO_OPEN Then
+        VLen = VIDLEN(PV)
+        CurPos = VIDGETPOS(PV)
+        If PV_IS_SPV Then CURRENT_FRAME = VIDFRAME(PV)
+        CURRENT_SECS = CurPos
+        If __UI_MouseDownOnID = SeekSL Then
+            PL_SEEKDRAG = _TRUE
+            If VLen > 0 Then PL_Cap TimeLB, PL_TimeStr(Control(SeekSL).Value / 1000 * VLen)
+        Else
+            If PL_SEEKDRAG Then
+                PL_SEEKDRAG = _FALSE
+                If VLen > 0 Then
+                    VIDSETPOS PV, Control(SeekSL).Value / 1000 * VLen
+                    PL_NEEDDRAW = _TRUE
+                    If PL_STATE = 0 And PL_FINISHED Then PL_FINISHED = _FALSE
+                End If
+            End If
+            If Abs(Timer - PL_LASTTICK) > .1 Or Timer < PL_LASTTICK Then
+                PL_LASTTICK = Timer
+                PL_Cap TimeLB, PL_TimeStr(CurPos)
+                PL_Cap TotLB, PL_TimeStr(VLen)
+                If VLen > 0 Then
+                    p = Int(CurPos / VLen * 1000)
+                    If p < 0 Then p = 0
+                    If p > 1000 Then p = 1000
+                    If Control(SeekSL).Value <> p Then Control(SeekSL).Value = p
+                End If
+            End If
+        End If
+    End If
+
+    ' ---- frames
+    If VIDEO_OPEN Then
+        If PL_STATE = 1 Then
+            If VIDNEWFRAME(PV) Then PL_FRAMEDRAW = _TRUE
+        End If
+    End If
+    If PL_NEEDDRAW Or PL_FRAMEDRAW Then PL_Redraw
+
+    ' ---- end of the video (give the player a second to get going first)
+    If PL_STATE = 1 Then
+        If Timer - PL_T0 > 1 Then
+            If Not VIDPLAYING(PV) Then
+                If VIDNEWFRAME(PV) Then PL_DrawVideo
+                PL_EndOfVideo
+            End If
+        End If
+    End If
+
+    ' ---- full screen: control bar appears when the mouse moves
+    If PL_FS Then
+        mx = __UI_MouseLeft: my = __UI_MouseTop
+        If mx <> PL_LASTMX Or my <> PL_LASTMY Then
+            PL_LASTMX = mx: PL_LASTMY = my
+            PL_FSUNTIL = Timer + 2.5
+        End If
+        If Timer < PL_FSUNTIL Or (my > Control(PlayerIF).Height - PL_STRIPH - 4) Then
+            If Control(CtlFR).Hidden Then PL_Vis CtlFR, _TRUE: _MouseShow
+        Else
+            If Not Control(CtlFR).Hidden Then PL_Vis CtlFR, _FALSE: _MouseHide
+        End If
+    End If
+    PL_BUSY = _FALSE
+End Sub
+
+Sub PL_EndOfVideo
+    If MULTI_PLAY And PL_LISTPOS < VIDEO_FILE_COUNT - 1 Then
+        PL_NextPrev 1
+        Exit Sub
+    End If
+    REMOVE_BOOKMARK_FILE
+    VIDPAUSE PV
+    PL_STATE = 0
+    PL_FINISHED = _TRUE
+    USE_BOOKMARK = _FALSE
+    If PL_FS Then PL_ToggleFS
+    PL_UpdateUI
+    PL_Cap TimeLB, PL_TimeStr(VIDLEN(PV))
+End Sub
+
+Sub PL_ToggleInfo
+    If Not VIDEO_OPEN Then Exit Sub
+    If PL_FS Then Exit Sub
+    PL_INFOVIEW = Not PL_INFOVIEW
+    PL_ApplyView
+    PL_UpdateUI
+End Sub
+
+Sub PL_Fps (D As Integer)
+    If Not VIDEO_OPEN Or Not PV_IS_SPV Then Exit Sub
+    If D > 0 Then
+        If VIDEO_FPS < 60 Then CHANGE_VIDEO_FPS VIDEO_FPS + .25
+    ElseIf D < 0 Then
+        If VIDEO_FPS > .5 Then CHANGE_VIDEO_FPS VIDEO_FPS - .25
+    Else
+        CHANGE_VIDEO_FPS 0#
+    End If
+    PL_FPSMSG
+End Sub
+
+Sub PL_FPSMSG
+    SetCaption PlayerIF, "X16 Movie Player - " + PL_CapName$(CURRENT_VIDEO_FILE$) + "    (" + Left$(_Trim$(Str$(TRUE_FPS)), 6) + " fps)"
+    If PL_INFOVIEW Then PL_NEEDDRAW = _TRUE
+End Sub
+
+' ---------------------------------------------------------------------------------
+'  command line (same switches as the old player; -TVMODE is accepted and ignored)
+' ---------------------------------------------------------------------------------
+Sub PL_ParseCommandLine
+    Dim I As Long, T$, Names$
+    AUTO_PLAY = _FALSE
+    VIDEO_FILE_COUNT = 0
+    Names$ = ""
+    For I = 1 To _CommandCount
+        T$ = Command$(I)
+        If UCase$(T$) = "-TVMODE" Then
+            _Continue
+        ElseIf UCase$(T$) = "-PLAY" Then
+            AUTO_PLAY = _TRUE
+        Else
+            If Not _FileExists(T$) Then
+                _MessageBox "FILE NOT FOUND !", T$ + " was not found !", "error"
+                System
+            End If
+            If Names$ <> "" Then Names$ = Names$ + "|"
+            Names$ = Names$ + T$
+            VIDEO_FILE_COUNT = VIDEO_FILE_COUNT + 1
+        End If
+    Next
+    If VIDEO_FILE_COUNT > 0 Then PL_LoadFiles Names$
+End Sub
+
+Sub PL_Startup
+    Dim F$
+    PLAYENGINE_INIT
+    TURNON_BOOKMARKING
+    PL_FillGroups
+    PL_MONOFONT = _LoadFont(_Embedded$("monofont"), 16, "MEMORY|MONOSPACE")
+    PL_VidTimer = _FreeTimer
+    On Timer(PL_VidTimer, VID_TICK_SECONDS) VIDTICK
+    Timer(PL_VidTimer) On
+    Control(VolSL).Value = Int(SYSTEM_VOLUME)
+    PL_ApplyView
+    PL_Layout
+    PL_UpdateUI
+    PL_STARTED = _TRUE
+    If _CommandCount > 0 Then PL_ParseCommandLine
+    ' no file on the command line: offer the file dialog. Cancel just leaves the empty player open.
+    If Not VIDEO_OPEN Then
+        If _CommandCount = 0 Then PL_OpenDialog
+    End If
+End Sub

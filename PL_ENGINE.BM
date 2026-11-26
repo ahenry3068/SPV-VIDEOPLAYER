@@ -1,0 +1,396 @@
+$IncludeOnce
+'=============================================================================
+'  PLAYENGINE.BM  -  the playback engine of the Desktop Movie Player
+'
+'  This replaces SPV-VIDS.QLB.  It keeps the same job and the same global
+'  names as the old engine, but it no longer decodes anything itself:
+'  every video (SPV or standard) is opened, played, paused, seeked and
+'  drawn through the VIDHANDLES wrapper (VID-HANDLES.BM).
+'
+'  Include order in the main program (same as before):
+'       BUTTONS.BI, VID-HANDLES.BM, TPRINT.BI, PLAYENGINE.BM   (top)
+'       BUTTONS.BM, TPRINT.BM, FILEPATHS.BM                    (bottom)
+'
+'  The main program must start the wrapper timer once (SPV needs it):
+'       VidTimer = _FreeTimer
+'       On Timer(VidTimer, VID_TICK_SECONDS) VIDTICK
+'       Timer(VidTimer) On
+'=============================================================================
+
+'$Include:'C64FLOATS.BM'
+
+Const VOLUME_SCALE = 1! / 200!
+Const MAX_VOLUME = 200
+Const KEY_SPACEBAR = 32
+
+' ---- the open video -------------------------------------------------------
+Dim Shared PV As Long ' wrapper handle (0 = nothing open)
+Dim Shared PV_IS_SPV As Integer
+Dim Shared PINFO As VIDINFO
+Dim Shared PLAY_AR As Double ' width / height of the playback window
+Dim Shared PV_PAUSED As Integer
+Dim Shared VIDEO_OPEN As Integer
+Dim Shared STD_FILE_SIZE As _Integer64
+
+' ---- file names / list play -----------------------------------------------
+Dim Shared VIDEO_FILE$
+Dim Shared CURRENT_VIDEO_FILE$
+Dim Shared CURRENT_VIDEO_NUMBER As Integer
+ReDim Shared MULTI_VID_NAMES(0 To 1) As String
+Dim Shared VIDEO_FILE_COUNT As Integer
+Dim Shared MULTI_PLAY As Integer
+Dim Shared AUTO_PLAY As Integer
+Dim Shared MOVIE_WINDOW_TITLE As String
+
+' ---- what kind of video (same names as the old engine) --------------------
+Dim Shared IS_WIDE_MOVIE As Integer
+Dim Shared K_TYPE As Integer
+Dim Shared VIDEO_IS_TALL As Integer
+Dim Shared VIDEO_IS_SPRITE As Integer
+Dim Shared VIDEO_IS_PADDED As Integer
+Dim Shared IS_VGA As Integer
+Dim Shared IS_MJPG As Integer
+Dim Shared FULL_24BIT_PALETTE As Integer
+Dim Shared AUDIO_IS_SEPERATE As Integer
+Dim Shared IS_16BIT As Integer
+Dim Shared AUDIO_CHANNELS As Integer
+Dim Shared VIDEO_FRAME_SIZE As Long
+Dim Shared VIDEO_PALETTE_SIZE As Long
+Dim Shared AUDIO_FRAME_SIZE As Long
+Dim Shared AUDIO_FILE_SIZE As _Unsigned _Integer64
+Dim Shared INPUT_SAMPLE_RATE As _Unsigned Long
+Dim Shared NUMBER_OF_SPRITES As Long
+Dim Shared NUMBER_OF_FRAMES As _Unsigned Long
+Dim Shared VIDEO_FPS As Double
+Dim Shared TRUE_FPS As Double
+
+' ---- bookmarks ------------------------------------------------------------
+Dim Shared USE_BOOKMARK As Integer
+Dim Shared ENABLE_BOOKMARKING As Integer
+Dim Shared BOOKMARKED_FRAME As _Unsigned Long ' SPV: frame number
+Dim Shared BOOKMARK_SECS As Double ' standard video: seconds
+Dim Shared CURRENT_FRAME As _Unsigned Long
+Dim Shared CURRENT_SECS As Double
+
+' ---- screen / window ------------------------------------------------------
+Dim Shared SCREEN_XSIZE As Long
+Dim Shared SCREEN_YSIZE As Long
+Dim Shared INFO_SCREEN As Long
+Dim Shared MAIN_SCREEN As Long
+Dim Shared SIZED_IMAGEBUFFER As Long
+Dim Shared LEGEND_DESTINATION As Long
+Dim Shared PLAY_FULLSCREEN As Integer
+Dim Shared VIDEO_WINDOW_WIDTH As Integer
+Dim Shared VIDEO_WINDOW_HEIGHT As Integer
+Dim Shared VIDEO_XOrigin As Integer
+Dim Shared VIDEO_YOrigin As Integer
+Dim Shared INIT As Integer
+Dim Shared ZOOM_OFF As Integer
+Dim Shared PRESERVE_SCREEN As Integer
+Dim Shared VID_LEGENDS_OFF As Integer
+
+' ---- play state -----------------------------------------------------------
+Dim Shared SHOW_TIMER As Integer
+Dim Shared MANUAL_EXIT As Integer
+Dim Shared LAST_FRAME As Integer
+Dim Shared PAUSE_ON_FINISH As Integer
+Dim Shared VIDEO_LOOP_ON As Integer
+Dim Shared SYSTEM_VOLUME As Single
+Dim Shared SAVED_VOLUME As Single
+Dim Shared IS_MUTED As Integer
+Dim Shared VOLUME_DISPLAY_TIMER As Double
+Dim Shared LEGEND_DISPLAY_TIMER As Double
+Dim Shared LEGEND_PROMPT_TIMER As Double
+Dim Shared FPS_MSG_UNTIL As Double
+Dim Shared LEG_MESSAGES_COUNT As Long
+Dim Shared BM_SAVE_FRAME As Double
+Dim Shared BM_SAVE_SECS As Double
+
+'=============================================================================
+'  SET UP
+'=============================================================================
+
+' Call once from the main program, after Option _Explicit.
+Sub PLAYENGINE_INIT
+    SYSTEM_VOLUME = 150 ' using 200 as 100%
+    PLAY_FULLSCREEN = _TRUE
+    PAUSE_ON_FINISH = _TRUE
+    VID_LEGENDS_OFF = _FALSE
+    ZOOM_OFF = _FALSE
+    PLAY_AR = 4 / 3
+End Sub
+
+Sub TURNON_BOOKMARKING
+    ENABLE_BOOKMARKING = _TRUE
+End Sub
+
+Sub TURNOFF_BOOKMARKING
+    ENABLE_BOOKMARKING = _FALSE
+End Sub
+
+Sub SET_MOVIETITLE (TheTitle$)
+    MOVIE_WINDOW_TITLE = TheTitle$
+End Sub
+
+'=============================================================================
+'  OPEN A VIDEO
+'=============================================================================
+
+Function OpenVideo% (VName$)
+    OpenVideo = _FALSE
+    VIDEO_OPEN = _FALSE
+    CURRENT_VIDEO_FILE$ = _Trim$(VName$)
+    If CURRENT_VIDEO_FILE$ = "" Then Exit Function
+    If InStr(CURRENT_VIDEO_FILE$, "://") = 0 Then
+        If Not _FileExists(CURRENT_VIDEO_FILE$) Then
+            _MessageBox "Video Error !", "FILE NOT FOUND " + CURRENT_VIDEO_FILE$, "error"
+            Exit Function
+        End If
+    End If
+    If PV <> 0 Then
+        VIDCLOSE PV
+        PV = 0
+    End If
+    PV = VIDOPEN(CURRENT_VIDEO_FILE$)
+    If PV = 0 Then
+        _MessageBox "Video Error !", "THIS FILE COULD NOT BE OPENED AS A VIDEO !" + Chr$(13) + Chr$(13) + VIDERROR$, "error"
+        Exit Function
+    End If
+    VIDEO_OPEN = _TRUE
+    SET_VIDEO_PARAMETERS
+    OpenVideo = _TRUE
+End Function
+
+' Read everything the player needs to know from the library.
+Sub SET_VIDEO_PARAMETERS
+    Dim A As Double
+    Dim FN As Integer
+
+    VIDGETINFO PV, PINFO
+    PV_IS_SPV = (PINFO.Lib = VID_TYPE_SPV)
+    NUMBER_OF_FRAMES = PINFO.NumFrames
+    TRUE_FPS = PINFO.FPSTrue
+    VIDEO_FPS = PINFO.FPSEncoded
+    FPS_MSG_UNTIL = 0
+
+    IS_WIDE_MOVIE = _FALSE
+    K_TYPE = _FALSE
+    VIDEO_IS_TALL = _FALSE
+    VIDEO_IS_SPRITE = _FALSE
+    VIDEO_IS_PADDED = _FALSE
+    IS_VGA = _FALSE
+    IS_MJPG = _FALSE
+    FULL_24BIT_PALETTE = _FALSE
+    AUDIO_IS_SEPERATE = _FALSE
+    IS_16BIT = _FALSE
+    AUDIO_CHANNELS = 0
+    VIDEO_FRAME_SIZE = 0
+    VIDEO_PALETTE_SIZE = 0
+    AUDIO_FRAME_SIZE = 0
+    AUDIO_FILE_SIZE = 0
+    INPUT_SAMPLE_RATE = 0
+    NUMBER_OF_SPRITES = 0
+    STD_FILE_SIZE = 0
+
+    If PV_IS_SPV Then
+        IS_WIDE_MOVIE = (PINFO.Hint = "W")
+        K_TYPE = (PINFO.Hint = "K")
+        VIDEO_IS_TALL = (PINFO.Hint = "T")
+        VIDEO_IS_SPRITE = PINFO.IsSprite
+        VIDEO_IS_PADDED = PINFO.IsPadded
+        IS_VGA = PINFO.IsVGA
+        IS_MJPG = PINFO.IsMjpg
+        FULL_24BIT_PALETTE = PINFO.Full24
+        AUDIO_IS_SEPERATE = PINFO.AudioSeparate
+        IS_16BIT = PINFO.Is16
+        AUDIO_CHANNELS = PINFO.Channels
+        VIDEO_FRAME_SIZE = PINFO.FrameBufSize
+        VIDEO_PALETTE_SIZE = PINFO.PalBufSize
+        AUDIO_FRAME_SIZE = PINFO.AudioFrameSize
+        AUDIO_FILE_SIZE = PINFO.AudioFileSize
+        INPUT_SAMPLE_RATE = PINFO.SampleRate
+        NUMBER_OF_SPRITES = PINFO.NumSprites
+
+        ' same shapes as the old player
+        PLAY_AR = 4 / 3
+        If IS_WIDE_MOVIE Then PLAY_AR = 16 / 9
+        If VIDEO_IS_TALL Then PLAY_AR = 9 / 16
+        If K_TYPE Then PLAY_AR = 2 / 3
+        If PINFO.VType = 199 Then
+            ' Amiga: aspect comes from the frame size and the NTSC / PAL pixel shape
+            A = VIDASPECT(PV)
+            If A <= 0 Then A = 4 / 3
+            PLAY_AR = A
+            IS_WIDE_MOVIE = (A >= 1.55)
+            VIDEO_IS_TALL = (A <= .8)
+            K_TYPE = _FALSE
+        End If
+        If PINFO.Hint = "A" Then
+            ' exact aspect stored in the header (5 byte CBM float, see SPVHDRASPECT#)
+            A = VIDASPECT(PV)
+            If A > 0 Then
+                If A < .35 Then A = .35
+                If A > 3.6 Then A = 3.6
+                PLAY_AR = A
+                IS_WIDE_MOVIE = (A >= 1.55)
+                VIDEO_IS_TALL = (A <= .8)
+                K_TYPE = _FALSE
+            End If
+        End If
+    Else
+        ' standard video: use its own shape, sorted into the same three
+        ' classes the TV pictures are built for
+        A = VIDASPECT(PV)
+        If A <= 0 And PINFO.FrameH > 0 Then A = PINFO.FrameW / PINFO.FrameH
+        If A <= 0 Then A = 16 / 9
+        If A < .35 Then A = .35
+        If A > 3.6 Then A = 3.6
+        PLAY_AR = A
+        IS_WIDE_MOVIE = (A >= 1.55)
+        VIDEO_IS_TALL = (A <= .8)
+        If InStr(CURRENT_VIDEO_FILE$, "://") = 0 Then
+            FN = FreeFile
+            Open CURRENT_VIDEO_FILE$ For Binary Access Read As FN
+            STD_FILE_SIZE = LOF(FN)
+            Close FN
+        End If
+    End If
+
+    USE_BOOKMARK = _FALSE
+    If ENABLE_BOOKMARKING Then CHECK_VIDEO_BOOKMARK
+End Sub
+
+
+Sub APPLY_VOLUME
+    Dim V As Single
+    V = SYSTEM_VOLUME * VOLUME_SCALE
+    If PV <> 0 Then VIDVOL PV, V
+End Sub
+
+Sub CHANGE_VIDEO_FPS (NewFPS As Double)
+    If Not PV_IS_SPV Then Exit Sub
+    VIDSETFPS PV, NewFPS
+    VIDEO_FPS = VIDNOMFPS(PV)
+    VIDGETINFO PV, PINFO
+    TRUE_FPS = PINFO.FPSTrue
+    FPS_MSG_UNTIL = Timer + 6
+End Sub
+
+' true while a timed overlay should still be on screen
+Function ON_UNTIL% (U As Double)
+    ON_UNTIL = ((U > Timer) And (U - Timer < 100))
+End Function
+
+Function BOOKMARK_FILE$
+    If PV_IS_SPV Then
+        BOOKMARK_FILE = GetFilePath(VIDEO_FILE$) + GetFileName(VIDEO_FILE$) + ".MARK"
+    Else
+        BOOKMARK_FILE = VIDEO_FILE$ + ".MARK"
+    End If
+End Function
+
+Sub REMOVE_BOOKMARK_FILE
+    Dim MFILE$
+    If PL_IsURL(VIDEO_FILE$) Then Exit Sub
+    MFILE$ = BOOKMARK_FILE$
+    If _FileExists(MFILE$) Then Kill MFILE$
+End Sub
+
+Sub CHECK_VIDEO_BOOKMARK
+    Dim MFILE$
+    Dim CBM_FLOAT_FRAME(0 To 4) As _Unsigned _Byte
+    Dim BM As Double
+    Dim Bad As Integer
+
+    USE_BOOKMARK = _FALSE
+    If MULTI_PLAY Then Exit Sub
+    If PL_IsURL(VIDEO_FILE$) Then Exit Sub
+    MFILE$ = BOOKMARK_FILE$
+    If Not _FileExists(MFILE$) Then Exit Sub
+
+    Open MFILE$ For Binary As #10
+    If LOF(10) < 5 Then
+        Close 10
+        Kill MFILE$
+        Exit Sub
+    End If
+    Get #10, , CBM_FLOAT_FRAME()
+    Close 10
+    BM = C64FloatToDouble(CBM_FLOAT_FRAME())
+
+    ' If the Bookmark is in the first or last second of the Video don't use it
+    If PV_IS_SPV Then
+        Bad = (BM < _Round(TRUE_FPS)) Or (BM > PINFO.NumFrames - _Round(TRUE_FPS))
+    Else
+        Bad = (BM < 1) Or (BM > PINFO.Length - 1)
+    End If
+    If Bad Then
+        Kill MFILE$
+        Exit Sub
+    End If
+
+    USE_BOOKMARK = _TRUE
+    If PV_IS_SPV Then
+        BOOKMARKED_FRAME = BM
+        BOOKMARK_SECS = BM / TRUE_FPS
+    Else
+        BOOKMARK_SECS = BM
+        BOOKMARKED_FRAME = 0
+    End If
+End Sub
+
+Sub GENERATE_VIDEO_LIST
+    Dim DO_MAKE_LIST As Integer
+    Dim DO_EXCLUDE_PATH As Integer
+    Dim I As Long
+    Dim TMP$, MSG$, LIST_FILE_NAME$
+    MSG$ = _Trim$(Str$(VIDEO_FILE_COUNT)) + " Video files selected." + Chr$(13) + Chr$(13)
+    MSG$ = MSG$ + "Create a Play List ? "
+    DO_MAKE_LIST = _MessageBox("Multiple files selected.", MSG$, "yesno", "question", 0)
+    If DO_MAKE_LIST = 1 Then
+        MSG$ = "Include full file paths in " + Chr$(13)
+        MSG$ = MSG$ + "Playlist file ?" + Chr$(13) + Chr$(13)
+        MSG$ = MSG$ + "(NOT recommended for Commander X16  play lists !)"
+        DO_EXCLUDE_PATH = _MessageBox("INCLUDE FULL FILE PATHS", MSG$, "yesno", "question", 0)
+        DO_EXCLUDE_PATH = Not (DO_EXCLUDE_PATH = 1)
+        TMP$ = GetFilePath(MULTI_VID_NAMES(1)) + "MYPLAYLIST.XLST"
+        GET_MEDIA_LIST_NAME:
+        LIST_FILE_NAME$ = _SaveFileDialog$("PLAYLIST FILE SAVE", TMP$, "*.XLST|*.xlst|*.LST|*.lst", "Media Lists")
+        If LIST_FILE_NAME$ = "" Then
+            MSG$ = " Cancel Saving Media List ? " + Chr$(13)
+            If _MessageBox("CANCEL", MSG$, "yesno", "question", 0) = 1 Then Exit Sub
+            GoTo GET_MEDIA_LIST_NAME
+        End If
+        CHECKEXISTS:
+        If _FileExists(LIST_FILE_NAME$) Then
+            MSG$ = LIST_FILE_NAME$ + Chr$(13) + Chr$(13)
+            MSG$ = MSG$ + "File Exists !" + Chr$(13) + Chr$(13)
+            MSG$ = MSG$ + "Select YES to OVERWRITE !" + Chr$(13) + Chr$(13)
+            MSG$ = MSG$ + "Select NO to Append Files !"
+            If _MessageBox("LIST FILE EXISTS !", MSG$, "yesno", "question", 0) = 1 Then
+                Kill LIST_FILE_NAME$
+                GoTo CHECKEXISTS
+            End If
+            Open LIST_FILE_NAME$ For Append As #11
+        Else
+            Open LIST_FILE_NAME$ For Output As #11
+        End If
+        For I = 0 To VIDEO_FILE_COUNT - 1
+            If DO_EXCLUDE_PATH Then
+                TMP$ = GetFileName(MULTI_VID_NAMES(I)) + GetFileExt(MULTI_VID_NAMES(I))
+            Else
+                TMP$ = MULTI_VID_NAMES(I)
+            End If
+            Print #11, TMP$
+        Next
+        Close #11
+        _MessageBox "PLAY LIST WRITTEN", LIST_FILE_NAME$ + Chr$(13) + Chr$(13) + "Was Saved.", "info"
+    End If
+End Sub
+
+Sub FLUSH_KEYS
+    Dim X$
+    Do
+        X$ = InKey$
+    Loop Until Len(X$) = 0 And _KeyHit = 0
+End Sub

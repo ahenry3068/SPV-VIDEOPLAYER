@@ -1,0 +1,103 @@
+' PL_EVENTS.BM -- InForm event handlers of the player
+
+Sub __UI_BeforeInit
+End Sub
+
+Sub __UI_OnLoad
+    If AppIcon < -1 Then _Icon AppIcon ' again, now that the form window exists
+    PL_Startup
+End Sub
+
+Sub __UI_BeforeUpdateDisplay
+    PL_Tick
+End Sub
+
+Sub __UI_BeforeUnload
+    PL_Close
+End Sub
+
+Sub __UI_FormResized
+    ' only note it; the sizes are settled once the mouse has stopped (see PL_Tick)
+    PL_RSZPEND = _TRUE
+    PL_RSZT = Timer + .25
+    PL_Layout
+End Sub
+
+Sub __UI_Click (id As Long)
+    Select Case id
+        Case OpenBtn, mnuOpen: PL_OpenDialog
+        Case mnuOpenURL: PL_OpenURLDialog
+        Case UrlOK: PL_UrlGo
+        Case UrlCancel: PL_UrlClose
+        Case UrlDel: PL_UrlForget
+        Case InfoBtn, mnuInfo: PL_ToggleInfo
+        Case PlayBtn, mnuPlayPause: PL_PlayButton
+        Case StopBtn, mnuStop: PL_Stop
+        Case RewBtn: PL_SeekRel -10
+        Case FFBtn: PL_SeekRel 10
+        Case mnuRew: PL_SeekRel -4
+        Case mnuFF: PL_SeekRel 4
+        Case PrevBtn, mnuPrev: PL_NextPrev -1
+        Case NextBtn, mnuNext: PL_NextPrev 1
+        Case MuteBtn, mnuMute: PL_Mute
+        Case FullBtn, mnuFull: PL_ToggleFS
+        Case mnuZoom: PL_Zoom
+        Case mnuLoop
+            VIDEO_LOOP_ON = Not VIDEO_LOOP_ON
+            If PL_STATE = 1 Then
+                If VIDEO_LOOP_ON Then VIDLOOP PV Else VIDPLAY PV
+            End If
+            PL_UpdateUI
+        Case mnuWritePrg: PL_WritePRG
+        Case mnuRemBM
+            If VIDEO_OPEN Then
+                REMOVE_BOOKMARK_FILE
+                USE_BOOKMARK = _FALSE
+                If PL_STATE <> 0 Then PL_Stop
+                VIDSETPOS PV, 0
+                PL_NEEDDRAW = _TRUE
+                PL_UpdateUI
+            End If
+        Case mnuFpsUp: PL_Fps 1
+        Case mnuFpsDn: PL_Fps -1
+        Case mnuFpsReset: PL_Fps 0
+        Case mnuExit: PL_Quit
+    End Select
+End Sub
+
+Sub __UI_MouseEnter (id As Long)
+End Sub
+
+Sub __UI_MouseLeave (id As Long)
+End Sub
+
+Sub __UI_FocusIn (id As Long)
+End Sub
+
+Sub __UI_FocusOut (id As Long)
+End Sub
+
+Sub __UI_MouseDown (id As Long)
+End Sub
+
+Sub __UI_MouseUp (id As Long)
+End Sub
+
+Sub __UI_KeyPress (id As Long)
+End Sub
+
+Sub __UI_TextChanged (id As Long)
+End Sub
+
+Sub __UI_ValueChanged (id As Long)
+    If id = UrlDD Then PL_UrlPick
+End Sub
+
+Sub __UI_Changed (id As Long)
+End Sub
+
+Sub __UI_KeyDown (id As Long)
+End Sub
+
+Sub __UI_KeyUp (id As Long)
+End Sub
