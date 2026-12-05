@@ -693,9 +693,22 @@ Sub PL_SaveBookmark
     MF$ = BOOKMARK_FILE$
     If _FileExists(MF$) Then Kill MF$
     Open MF$ For Binary As #11
-    DoubleToC64Float BV
-    Put #11, , FAC()
-    Close 11
+    If MRK_STYLE Then
+        ' the platform player's NAME.MRK: a 4 byte little endian frame number (see BOOKMARK_FILE$)
+        Dim MV As Long
+        If PV_IS_SPV Then MV = BV Else MV = Int(BV * TRUE_FPS) ' Tandy TVD: seconds to frames
+        Put #11, , MV
+        Close 11
+        ' an earlier PLAYMOVIES-VID's .MARK of this video is replaced by the .MRK
+        MF$ = OLD_BOOKMARK_FILE$
+        If MF$ <> "" Then
+            If _FileExists(MF$) Then Kill MF$
+        End If
+    Else
+        DoubleToC64Float BV
+        Put #11, , FAC()
+        Close 11
+    End If
 End Sub
 
 ' ---------------------------------------------------------------------------------

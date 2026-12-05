@@ -283,12 +283,51 @@ Function ON_UNTIL% (U As Double)
     ON_UNTIL = ((U > Timer) And (U - Timer < 100))
 End Function
 
+' The bookmark is kept in the format of the video's own platform player, so both read the same file:
+'   MS-DOS VGA / VESA (PLAYSPV, PLAYVSPV), Amiga (AMIPLAY), Tandy TVD:  NAME.MRK, a 4 byte little endian
+'     frame number (the frames already seen = the 0 based frame to resume at)
+'   Commander X16 SPV:  NAME.MARK, the frame number as a 5 byte C64 float (VIDKIT)
+'   everything else: as before (desktop SPV: NAME.MARK, frames; K2 and VLC videos: NAME.ext.MARK, seconds)
+Function MRK_STYLE%
+    MRK_STYLE = _FALSE
+    If PINFO.Lib = VID_TYPE_TVD Then MRK_STYLE = _TRUE
+    If PINFO.Lib = VID_TYPE_SPV Then
+        Select Case PINFO.VType
+            Case 86, 87, 88, 199: MRK_STYLE = _TRUE
+        End Select
+    End If
+End Function
+
+' the file name as it is on disk when one matches without regard to case (the Amiga and MS-DOS
+' players write the name as it was typed), else F$ itself
+Function MARK_ONDISK$ (F$)
+    Dim D$, N$, E$
+    MARK_ONDISK = F$
+    If _FileExists(F$) Then Exit Function
+    D$ = GetFilePath(F$)
+    N$ = UCase$(Mid$(F$, Len(D$) + 1))
+    If D$ = "" Then E$ = _Files$("*") Else E$ = _Files$(D$)
+    Do While Len(E$) > 0
+        If UCase$(E$) = N$ Then MARK_ONDISK = D$ + E$: Exit Function
+        E$ = _Files$
+    Loop
+End Function
+
 Function BOOKMARK_FILE$
-    If PV_IS_SPV Then
+    If MRK_STYLE Then
+        BOOKMARK_FILE = MARK_ONDISK$(GetFilePath(VIDEO_FILE$) + GetFileName(VIDEO_FILE$) + ".MRK")
+    ElseIf PV_IS_SPV Then
         BOOKMARK_FILE = GetFilePath(VIDEO_FILE$) + GetFileName(VIDEO_FILE$) + ".MARK"
     Else
         BOOKMARK_FILE = VIDEO_FILE$ + ".MARK"
     End If
+End Function
+
+' an earlier PLAYMOVIES-VID's bookmark of a .MRK video (C64 float in NAME.MARK or NAME.ext.MARK)
+Function OLD_BOOKMARK_FILE$
+    OLD_BOOKMARK_FILE = ""
+    If Not MRK_STYLE Then Exit Function
+    If PV_IS_SPV Then OLD_BOOKMARK_FILE = GetFilePath(VIDEO_FILE$) + GetFileName(VIDEO_FILE$) + ".MARK" Else OLD_BOOKMARK_FILE = VIDEO_FILE$ + ".MARK"
 End Function
 
 Sub REMOVE_BOOKMARK_FILE
@@ -296,6 +335,10 @@ Sub REMOVE_BOOKMARK_FILE
     If PL_IsURL(VIDEO_FILE$) Then Exit Sub
     MFILE$ = BOOKMARK_FILE$
     If _FileExists(MFILE$) Then Kill MFILE$
+    MFILE$ = OLD_BOOKMARK_FILE$
+    If MFILE$ <> "" Then
+        If _FileExists(MFILE$) Then Kill MFILE$
+    End If
 End Sub
 
 Sub CHECK_VIDEO_BOOKMARK
@@ -307,18 +350,38 @@ Sub CHECK_VIDEO_BOOKMARK
     USE_BOOKMARK = _FALSE
     If MULTI_PLAY Then Exit Sub
     If PL_IsURL(VIDEO_FILE$) Then Exit Sub
+    Dim MRK As Integer, MV As Long
+    MRK = MRK_STYLE
     MFILE$ = BOOKMARK_FILE$
+    If MRK And Not _FileExists(MFILE$) Then
+        ' an earlier PLAYMOVIES-VID wrote this video's bookmark as a C64 float .MARK
+        MFILE$ = OLD_BOOKMARK_FILE$
+        MRK = _FALSE
+    End If
     If Not _FileExists(MFILE$) Then Exit Sub
 
     Open MFILE$ For Binary As #10
-    If LOF(10) < 5 Then
+    If MRK Then
+        ' NAME.MRK: a 4 byte little endian frame number
+        If LOF(10) < 4 Then
+            Close 10
+            Kill MFILE$
+            Exit Sub
+        End If
+        Get #10, , MV
         Close 10
-        Kill MFILE$
-        Exit Sub
+        BM = MV
+        If Not PV_IS_SPV Then BM = BM / TRUE_FPS ' Tandy TVD: the player works in seconds
+    Else
+        If LOF(10) < 5 Then
+            Close 10
+            Kill MFILE$
+            Exit Sub
+        End If
+        Get #10, , CBM_FLOAT_FRAME()
+        Close 10
+        BM = C64FloatToDouble(CBM_FLOAT_FRAME())
     End If
-    Get #10, , CBM_FLOAT_FRAME()
-    Close 10
-    BM = C64FloatToDouble(CBM_FLOAT_FRAME())
 
     ' If the Bookmark is in the first or last second of the Video don't use it
     If PV_IS_SPV Then
