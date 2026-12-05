@@ -1,0 +1,604 @@
+$IncludeOnce
+'=============================================================================
+'  TVD-HANDLES.BM    -    Tandy 1000 TVD video playback for QB64-PE
+'
+'  Plays the .TVD files made by tvdconv.py for the Tandy 1000 TX player
+'  (TPLAY.EXE): a 160 x 150, 16 colour picture shown at 16:9, and 4 bit
+'  SN76496 "volume DAC" sound.  Same calling convention as SPV-HANDLES.BM:
+'
+'  h& = TVDOPEN(file$)      TVDPLAY h&        TVDLOOP h&       TVDPAUSE h&
+'  TVDSTOP h&               TVDPLAYING(h&)    TVDPAUSED(h&)    TVDLEN#(h&)
+'  TVDGETPOS#(h&)           TVDSETPOS h&, s!  TVDVOL h&, v!    TVDLIMIT h&, s!
+'  TVDCLOSE h&              TVDCLOSEALL
+'  TVDIMAGE&(h&)  TVDNEWFRAME%(h&)  TVDWIDTH&  TVDHEIGHT&  TVDFPS#
+'  TVDFRAMES&  TVDFRAME&    TVDERROR$         TVDTICK
+'  TVDHINT$  TVDASPECT#  TVDCROPX&  TVDCROPW&     (same meaning as the SPV ones)
+'  TVDRATE&(h&)             audio samples a second as stored in the file
+'  TVDFILTER hz!            playback sound filter: a 4th order low-pass at hz
+'                           (default 2400; 0 = off, the raw 4 bit sound)
+'
+'  Driven by a timer exactly like SPV: call TVDTICK from ON TIMER (VIDTICK in
+'  VID-HANDLES.BM already does).  Self contained: it does not use SPV-HANDLES.
+'
+'  FILE LAYOUT (all little endian)
+'     0  4 bytes  "TVD1"
+'     4  word     frames a second
+'     6  word     audio samples a second
+'     8  dword    number of frames
+'    12  word     audio samples a frame
+'    14  word     audio block bytes (samples a frame, padded to sectors)
+'    16  word     half-frame bytes (6144)
+'    18  word     pre-roll: audio blocks stored before the first record
+'    20  word     band top line on the Tandy screen (25)
+'    22  word     band lines (150)
+'   512  pre-roll audio blocks 0 .. pre-roll - 1
+'        then one record a frame n:
+'           audio block n + pre-roll
+'           half 1: picture rows 1, 3, 5 ...  80 bytes a row
+'           half 2: picture rows 0, 2, 4 ...  80 bytes a row
+'   Pixels: 4 bits, left pixel in the high nibble, Tandy / CGA colours.
+'   Audio bytes: $90 OR attenuation a (2 dB steps, 15 = off).
+'=============================================================================
+
+Const TVD_MAX_VIDEOS = 8
+Const TVD_STOPPED = 0
+Const TVD_PLAYING = 1
+Const TVD_PAUSED = 2
+Const TVD_HDR_SIZE = 512
+
+Type TVDH_SLOT
+    InUse As Integer
+    Fn As Integer
+    State As Integer
+    Looping As Integer
+    Finished As Integer
+    NewFrame As Integer
+    FPS As Long
+    Rate As Long
+    NumFrames As Long
+    Spf As Long
+    ABlock As Long
+    Half As Long
+    Preroll As Long
+    BandTop As Long
+    Lines As Long
+    RecSize As Long
+    TrueFPS As Double
+    TickSec As Double
+    FrameIdx As Long ' frame on screen
+    NextIdx As Long ' audio slot the next step queues
+    OutDone As _Integer64 ' output samples queued since the last reposition
+    BaseIdx As Long ' frame the output count starts from
+    Img As Long
+    SndH As Long
+    Volume As Single
+    LimitSec As Double
+    FileSize As _Integer64
+End Type
+
+Dim Shared TVDX(1 To TVD_MAX_VIDEOS) As TVDH_SLOT
+Dim Shared TVD_BLANK As TVDH_SLOT
+Dim Shared TVD_LOCK As Integer
+Dim Shared TVD_OUT_RATE As Long
+Dim Shared TVD_LEAD_FRAMES As Single ' audio look-ahead, in frames (default 1.25)
+Dim Shared TVD_FILTER_HZ As Single ' playback low-pass cut-off (0 = off)
+Dim Shared TVD_FB(1 To 2, 0 To 4) As Double ' two biquads: b0 b1 b2 a1 a2
+Dim Shared TVD_FDC As Double ' DC blocker pole
+Dim Shared TVD_FZ(1 To TVD_MAX_VIDEOS, 0 To 5) As Double ' per handle: z1 z2, z1 z2, x1 y1
+Dim Shared TVD_ERRMSG As String
+Dim Shared TVD_PATH(1 To TVD_MAX_VIDEOS) As String
+Dim Shared TVD_PAL(0 To 15) As _Unsigned Long
+Dim Shared TVD_AMP(0 To 15) As Single
+Dim Shared TVD_PIX(0 To 160 * 150 - 1) As _Unsigned Long
+ReDim Shared TVD_PCM(0 To 2) As Single
+
+TVD_OUT_RATE = _SndRate
+TVD_LEAD_FRAMES = 1.25
+TVD_INIT_TABLES
+TVDFILTER 2400
+
+'=============================================================================
+'  PUBLIC API
+'=============================================================================
+
+Function TVDOPEN& (FileName$)
+    TVD_LOCK = TVD_LOCK + 1
+    TVDOPEN = TVD_OPEN_INT(FileName$)
+    TVD_LOCK = TVD_LOCK - 1
+End Function
+
+Sub TVDPLAY (h As Long)
+    If Not TVD_VALID(h) Then Exit Sub
+    TVD_LOCK = TVD_LOCK + 1
+    TVD_PLAY_INT h, 0
+    TVD_LOCK = TVD_LOCK - 1
+End Sub
+
+Sub TVDLOOP (h As Long)
+    If Not TVD_VALID(h) Then Exit Sub
+    TVD_LOCK = TVD_LOCK + 1
+    TVD_PLAY_INT h, -1
+    TVD_LOCK = TVD_LOCK - 1
+End Sub
+
+Sub TVDPAUSE (h As Long)
+    If Not TVD_VALID(h) Then Exit Sub
+    TVD_LOCK = TVD_LOCK + 1
+    If TVDX(h).State = TVD_PLAYING Then
+        If TVDX(h).SndH <> 0 Then _SndPause TVDX(h).SndH
+        TVDX(h).State = TVD_PAUSED
+    End If
+    TVD_LOCK = TVD_LOCK - 1
+End Sub
+
+Sub TVDSTOP (h As Long)
+    If Not TVD_VALID(h) Then Exit Sub
+    TVD_LOCK = TVD_LOCK + 1
+    TVD_FLUSH_AUDIO h
+    TVD_REPOSITION h, 0
+    TVDX(h).State = TVD_STOPPED
+    TVD_LOCK = TVD_LOCK - 1
+End Sub
+
+Sub TVDSETPOS (h As Long, Secs As Single)
+    Dim T As Single
+    If Not TVD_VALID(h) Then Exit Sub
+    TVD_LOCK = TVD_LOCK + 1
+    T = Secs
+    If T < 0 Then T = 0
+    TVD_FLUSH_AUDIO h
+    TVD_REPOSITION h, Int(T * TVDX(h).TrueFPS)
+    TVD_LOCK = TVD_LOCK - 1
+End Sub
+
+Sub TVDVOL (h As Long, Vol As Single)
+    If Not TVD_VALID(h) Then Exit Sub
+    TVD_LOCK = TVD_LOCK + 1
+    If Vol < 0 Then Vol = 0
+    TVDX(h).Volume = Vol
+    If TVDX(h).SndH <> 0 Then _SndVol TVDX(h).SndH, Vol
+    TVD_LOCK = TVD_LOCK - 1
+End Sub
+
+Sub TVDLIMIT (h As Long, Secs As Single)
+    If Not TVD_VALID(h) Then Exit Sub
+    TVDX(h).LimitSec = Secs
+End Sub
+
+Sub TVDCLOSE (h As Long)
+    If Not TVD_VALID(h) Then Exit Sub
+    TVD_LOCK = TVD_LOCK + 1
+    TVD_CLOSE_INT h
+    TVD_LOCK = TVD_LOCK - 1
+End Sub
+
+Sub TVDCLOSEALL
+    Dim h As Long
+    TVD_LOCK = TVD_LOCK + 1
+    For h = 1 To TVD_MAX_VIDEOS
+        If TVDX(h).InUse Then TVD_CLOSE_INT h
+    Next
+    TVD_LOCK = TVD_LOCK - 1
+End Sub
+
+Function TVDPLAYING% (h As Long)
+    TVDPLAYING = 0
+    If Not TVD_VALID(h) Then Exit Function
+    TVDPLAYING = (TVDX(h).State = TVD_PLAYING)
+End Function
+
+Function TVDPAUSED% (h As Long)
+    TVDPAUSED = 0
+    If Not TVD_VALID(h) Then Exit Function
+    TVDPAUSED = (TVDX(h).State = TVD_PAUSED)
+End Function
+
+Function TVDLEN# (h As Long)
+    TVDLEN = 0
+    If Not TVD_VALID(h) Then Exit Function
+    TVDLEN = TVDX(h).NumFrames / TVDX(h).TrueFPS
+End Function
+
+Function TVDGETPOS# (h As Long)
+    TVDGETPOS = 0
+    If Not TVD_VALID(h) Then Exit Function
+    TVDGETPOS = TVDX(h).FrameIdx / TVDX(h).TrueFPS
+End Function
+
+Function TVDIMAGE& (h As Long)
+    TVDIMAGE = 0
+    If Not TVD_VALID(h) Then Exit Function
+    TVDIMAGE = TVDX(h).Img
+End Function
+
+Function TVDWIDTH& (h As Long)
+    TVDWIDTH = 0
+    If Not TVD_VALID(h) Then Exit Function
+    TVDWIDTH = 160
+End Function
+
+Function TVDHEIGHT& (h As Long)
+    TVDHEIGHT = 0
+    If Not TVD_VALID(h) Then Exit Function
+    TVDHEIGHT = TVDX(h).Lines
+End Function
+
+Function TVDFPS# (h As Long)
+    TVDFPS = 0
+    If Not TVD_VALID(h) Then Exit Function
+    TVDFPS = TVDX(h).TrueFPS
+End Function
+
+Function TVDFRAMES& (h As Long)
+    TVDFRAMES = 0
+    If Not TVD_VALID(h) Then Exit Function
+    TVDFRAMES = TVDX(h).NumFrames
+End Function
+
+Function TVDFRAME& (h As Long)
+    TVDFRAME = 0
+    If Not TVD_VALID(h) Then Exit Function
+    TVDFRAME = TVDX(h).FrameIdx
+End Function
+
+Function TVDRATE& (h As Long)
+    TVDRATE = 0
+    If Not TVD_VALID(h) Then Exit Function
+    TVDRATE = TVDX(h).Rate
+End Function
+
+Function TVDNEWFRAME% (h As Long)
+    TVDNEWFRAME = 0
+    If Not TVD_VALID(h) Then Exit Function
+    TVD_LOCK = TVD_LOCK + 1
+    If TVDX(h).NewFrame Then
+        TVDX(h).NewFrame = 0
+        TVDNEWFRAME = -1
+    End If
+    TVD_LOCK = TVD_LOCK - 1
+End Function
+
+' The 4 bit sound's steps are coarse: played raw, they sound like static.
+' This smooths it while playing: a 4th order Butterworth low-pass (two
+' biquads) at Hz, which also removes the resampling's mirror images above
+' the file's audio band, and a DC blocker.  0 = off.  Lower = less hiss,
+' duller sound (2000-3000 is the useful range for 7200-8000 Hz files).
+Sub TVDFILTER (Hz As Single)
+    Dim Q(1 To 2) As Double, W As Double, Al As Double, C As Double, A0 As Double, I As Integer
+    TVD_LOCK = TVD_LOCK + 1
+    TVD_FILTER_HZ = Hz
+    If Hz > 0 Then
+        W = Hz
+        If W > TVD_OUT_RATE * .45 Then W = TVD_OUT_RATE * .45
+        W = 2 * _Pi * W / TVD_OUT_RATE
+        Q(1) = .54119610#: Q(2) = 1.3065630#
+        C = Cos(W)
+        For I = 1 To 2
+            Al = Sin(W) / (2 * Q(I))
+            A0 = 1 + Al
+            TVD_FB(I, 0) = (1 - C) / 2 / A0
+            TVD_FB(I, 1) = (1 - C) / A0
+            TVD_FB(I, 2) = (1 - C) / 2 / A0
+            TVD_FB(I, 3) = -2 * C / A0
+            TVD_FB(I, 4) = (1 - Al) / A0
+        Next
+        TVD_FDC = Exp(-2 * _Pi * 20 / TVD_OUT_RATE)
+    End If
+    TVD_LOCK = TVD_LOCK - 1
+End Sub
+
+Function TVDERROR$
+    TVDERROR = TVD_ERRMSG
+End Function
+
+' The picture is always shown at 16:9 (the band of the Tandy screen).
+Function TVDHINT$ (h As Long)
+    TVDHINT = ""
+    If Not TVD_VALID(h) Then Exit Function
+    TVDHINT = "W"
+End Function
+
+Function TVDASPECT# (h As Long)
+    TVDASPECT = 0
+    If Not TVD_VALID(h) Then Exit Function
+    TVDASPECT = 16 / 9
+End Function
+
+Function TVDCROPX& (h As Long)
+    TVDCROPX = 0
+End Function
+
+Function TVDCROPW& (h As Long)
+    TVDCROPW = 0
+    If Not TVD_VALID(h) Then Exit Function
+    TVDCROPW = 160
+End Function
+
+'=============================================================================
+'  TIMER HANDLER
+'=============================================================================
+
+Sub TVDTICK
+    Dim h As Long
+    Dim Guard As Integer
+    If TVD_LOCK > 0 Then Exit Sub
+    TVD_LOCK = TVD_LOCK + 1
+    For h = 1 To TVD_MAX_VIDEOS
+        If TVDX(h).InUse Then
+            If TVDX(h).State = TVD_PLAYING And TVDX(h).SndH <> 0 Then
+                If TVDX(h).Finished Then
+                    ' last frame on screen: wait for the audio to drain
+                    If _SndRawLen(TVDX(h).SndH) <= 0 Then TVDX(h).State = TVD_STOPPED
+                Else
+                    Guard = 0
+                    Do While (_SndRawLen(TVDX(h).SndH) <= TVDX(h).TickSec * TVD_LEAD_FRAMES) _AndAlso (Guard < 3)
+                        TVD_STEP h
+                        Guard = Guard + 1
+                        If TVDX(h).Finished Then Exit Do
+                    Loop
+                End If
+            End If
+        End If
+    Next
+    TVD_LOCK = TVD_LOCK - 1
+End Sub
+
+'=============================================================================
+'  INTERNALS
+'=============================================================================
+
+Function TVD_VALID% (h As Long)
+    TVD_VALID = 0
+    If h < 1 Or h > TVD_MAX_VIDEOS Then Exit Function
+    TVD_VALID = TVDX(h).InUse
+End Function
+
+Sub TVD_INIT_TABLES
+    Dim a As Integer
+    TVD_PAL(0) = _RGB32(&H00, &H00, &H00): TVD_PAL(1) = _RGB32(&H00, &H00, &HAA)
+    TVD_PAL(2) = _RGB32(&H00, &HAA, &H00): TVD_PAL(3) = _RGB32(&H00, &HAA, &HAA)
+    TVD_PAL(4) = _RGB32(&HAA, &H00, &H00): TVD_PAL(5) = _RGB32(&HAA, &H00, &HAA)
+    TVD_PAL(6) = _RGB32(&HAA, &H55, &H00): TVD_PAL(7) = _RGB32(&HAA, &HAA, &HAA)
+    TVD_PAL(8) = _RGB32(&H55, &H55, &H55): TVD_PAL(9) = _RGB32(&H55, &H55, &HFF)
+    TVD_PAL(10) = _RGB32(&H55, &HFF, &H55): TVD_PAL(11) = _RGB32(&H55, &HFF, &HFF)
+    TVD_PAL(12) = _RGB32(&HFF, &H55, &H55): TVD_PAL(13) = _RGB32(&HFF, &H55, &HFF)
+    TVD_PAL(14) = _RGB32(&HFF, &HFF, &H55): TVD_PAL(15) = _RGB32(&HFF, &HFF, &HFF)
+    ' SN76496 volume: attenuation a = 2a dB down, 15 = off; 0..1 -> -1..1
+    For a = 0 To 14
+        TVD_AMP(a) = 2 * (10 ^ (-a / 10)) - 1
+    Next
+    TVD_AMP(15) = -1
+End Sub
+
+Function TVD_OPEN_INT& (FileName$)
+    Dim h As Long, I As Long, Fn As Integer
+    Dim Id As String * 4
+    Dim W As Integer, L As Long
+    TVD_OPEN_INT = 0
+    TVD_ERRMSG = ""
+    For I = 1 To TVD_MAX_VIDEOS
+        If Not TVDX(I).InUse Then
+            h = I
+            Exit For
+        End If
+    Next
+    If h = 0 Then
+        TVD_ERRMSG = "No free TVD handles (max" + Str$(TVD_MAX_VIDEOS) + ")"
+        Exit Function
+    End If
+    If Not _FileExists(FileName$) Then
+        TVD_ERRMSG = "File not found: " + FileName$
+        Exit Function
+    End If
+
+    Fn = FreeFile
+    Open FileName$ For Binary Access Read As Fn
+    TVDX(h) = TVD_BLANK
+    TVDX(h).FileSize = LOF(Fn)
+    If TVDX(h).FileSize < TVD_HDR_SIZE Then
+        Close Fn
+        TVD_ERRMSG = "Not a TVD file (too short)"
+        Exit Function
+    End If
+    Get Fn, 1, Id
+    If Id <> "TVD1" Then
+        Close Fn
+        TVD_ERRMSG = "Not a TVD file (no TVD1 header)"
+        Exit Function
+    End If
+    Get Fn, 5, W: TVDX(h).FPS = W And &HFFFF&
+    Get Fn, 7, W: TVDX(h).Rate = W And &HFFFF&
+    Get Fn, 9, L: TVDX(h).NumFrames = L
+    Get Fn, 13, W: TVDX(h).Spf = W And &HFFFF&
+    Get Fn, 15, W: TVDX(h).ABlock = W And &HFFFF&
+    Get Fn, 17, W: TVDX(h).Half = W And &HFFFF&
+    Get Fn, 19, W: TVDX(h).Preroll = W And &HFFFF&
+    Get Fn, 21, W: TVDX(h).BandTop = W And &HFFFF&
+    Get Fn, 23, W: TVDX(h).Lines = W And &HFFFF&
+    If TVDX(h).FPS < 1 Or TVDX(h).Rate < 1 Or TVDX(h).Spf < 1 Or TVDX(h).NumFrames < 1 _
+       Or TVDX(h).ABlock < TVDX(h).Spf Or TVDX(h).Lines < 2 Or TVDX(h).Lines > 150 _
+       Or TVDX(h).Half < (TVDX(h).Lines \ 2) * 80 Then
+        Close Fn
+        TVD_ERRMSG = "Bad TVD header"
+        Exit Function
+    End If
+    TVDX(h).RecSize = TVDX(h).ABlock + 2 * TVDX(h).Half
+    ' a short (cut off) file plays the whole records it has
+    L = (TVDX(h).FileSize - TVD_HDR_SIZE - TVDX(h).Preroll * TVDX(h).ABlock) \ TVDX(h).RecSize
+    If L < TVDX(h).NumFrames Then TVDX(h).NumFrames = L
+    If TVDX(h).NumFrames < 1 Then
+        Close Fn
+        TVD_ERRMSG = "TVD file has no frames"
+        Exit Function
+    End If
+    TVDX(h).TrueFPS = TVDX(h).Rate / TVDX(h).Spf
+    TVDX(h).TickSec = TVDX(h).Spf / TVDX(h).Rate
+
+    TVDX(h).InUse = -1
+    TVDX(h).Fn = Fn
+    TVDX(h).Volume = 1
+    TVDX(h).Img = _NewImage(160, TVDX(h).Lines, 32)
+    TVD_PATH(h) = FileName$
+    TVD_FLUSH_AUDIO h
+    TVD_REPOSITION h, 0
+    TVD_OPEN_INT = h
+End Function
+
+Sub TVD_CLOSE_INT (h As Long)
+    If TVDX(h).SndH <> 0 Then _SndClose TVDX(h).SndH
+    If TVDX(h).Img < -1 Then _FreeImage TVDX(h).Img
+    Close TVDX(h).Fn
+    TVDX(h) = TVD_BLANK
+    TVD_PATH(h) = ""
+End Sub
+
+Sub TVD_PLAY_INT (h As Long, LoopIt As Integer)
+    TVDX(h).Looping = LoopIt
+    Select Case TVDX(h).State
+        Case TVD_PAUSED
+            If TVDX(h).SndH <> 0 Then _SndPlay TVDX(h).SndH
+            TVDX(h).State = TVD_PLAYING
+        Case TVD_STOPPED
+            If TVDX(h).Finished Then TVD_REPOSITION h, 0
+            TVDX(h).State = TVD_PLAYING
+    End Select
+End Sub
+
+Sub TVD_FLUSH_AUDIO (h As Long)
+    Dim I As Integer
+    For I = 0 To 5
+        TVD_FZ(h, I) = 0
+    Next
+    If TVDX(h).SndH <> 0 Then _SndClose TVDX(h).SndH
+    TVDX(h).SndH = _SndOpenRaw
+    If TVDX(h).SndH <> 0 Then _SndVol TVDX(h).SndH, TVDX(h).Volume
+End Sub
+
+' Go to frame Fr: show it as the poster, the next step queues its audio.
+Sub TVD_REPOSITION (h As Long, Fr As Long)
+    If Fr < 0 Then Fr = 0
+    If Fr > TVDX(h).NumFrames - 1 Then Fr = TVDX(h).NumFrames - 1
+    TVDX(h).Finished = 0
+    TVDX(h).NextIdx = Fr
+    TVDX(h).BaseIdx = Fr
+    TVDX(h).OutDone = 0
+    TVD_SHOW_FRAME h, Fr
+End Sub
+
+' One step: queue the audio of frame NextIdx, show the frame before it (the
+' one whose audio is playing now), like SPV_STEP does.
+Sub TVD_STEP (h As Long)
+    Dim k As Long
+    k = TVDX(h).NextIdx
+    TVD_QUEUE_AUDIO h, k
+    If k > TVDX(h).BaseIdx Then TVD_SHOW_FRAME h, k - 1
+    TVDX(h).NextIdx = k + 1
+    If k >= TVDX(h).NumFrames Then
+        ' every frame's audio is queued and the last frame is on screen
+        TVD_SHOW_FRAME h, TVDX(h).NumFrames - 1
+        TVDX(h).Finished = -1
+    End If
+    If Not TVDX(h).Finished Then
+        If TVDX(h).LimitSec > 0 Then
+            If TVDX(h).FrameIdx / TVDX(h).TrueFPS >= TVDX(h).LimitSec Then TVDX(h).Finished = -1
+        End If
+    End If
+    If TVDX(h).Finished And TVDX(h).Looping Then
+        ' restart without flushing so the audio stays seamless
+        TVD_REPOSITION h, 0
+    End If
+End Sub
+
+' Queue audio slot k (silence past the last frame), resampled to the output.
+Sub TVD_QUEUE_AUDIO (h As Long, k As Long)
+    Dim B As String
+    Dim P As _Integer64
+    Dim Spf As Long, n As Long, I As Long, J As Long
+    Dim S0 As Single, S1 As Single, F As Double, Src As Double
+    Dim Want As _Integer64
+
+    Spf = TVDX(h).Spf
+    ' exact output count: total samples so far rounded, minus what is queued
+    Want = Int((CDbl(k - TVDX(h).BaseIdx + 1) * Spf * TVD_OUT_RATE) / TVDX(h).Rate + .5)
+    n = Want - TVDX(h).OutDone
+    If n < 1 Then Exit Sub
+    If UBound(TVD_PCM) < n - 1 Then ReDim TVD_PCM(0 To n - 1) As Single
+
+    B = String$(Spf, Chr$(&H93)) ' $93 = mid level (about half volume): silence
+    If k < TVDX(h).NumFrames Then
+        If k < TVDX(h).Preroll Then
+            P = TVD_HDR_SIZE + CLng(k) * TVDX(h).ABlock
+        Else
+            P = TVD_HDR_SIZE + CLng(TVDX(h).Preroll) * TVDX(h).ABlock + CLng(k - TVDX(h).Preroll) * TVDX(h).RecSize
+        End If
+        Get TVDX(h).Fn, P + 1, B
+    End If
+
+    For I = 0 To n - 1
+        Src = (I + .5) * Spf / n - .5
+        If Src < 0 Then Src = 0
+        J = Int(Src)
+        F = Src - J
+        S0 = TVD_AMP(Asc(B, J + 1) And 15)
+        If J + 2 <= Spf Then S1 = TVD_AMP(Asc(B, J + 2) And 15) Else S1 = S0
+        TVD_PCM(I) = S0 + (S1 - S0) * F
+    Next
+    If TVD_FILTER_HZ > 0 Then TVD_FILTER_PCM h, n
+    If TVDX(h).SndH <> 0 Then _SndRawBatch TVD_PCM(), 1, TVDX(h).SndH, n
+    TVDX(h).OutDone = TVDX(h).OutDone + n
+End Sub
+
+' Decode frame Fr into TVDIMAGE.
+Sub TVD_SHOW_FRAME (h As Long, Fr As Long)
+    Dim B As String
+    Dim P As _Integer64
+    Dim R As Long, X As Long, O As Long, D As Long, V As Long, HB As Long
+    Dim mi As _MEM, mp As _MEM
+
+    If Fr < 0 Or Fr >= TVDX(h).NumFrames Then Exit Sub
+    HB = TVDX(h).Half
+    B = Space$(2 * HB)
+    P = TVD_HDR_SIZE + CLng(TVDX(h).Preroll) * TVDX(h).ABlock + CLng(Fr) * TVDX(h).RecSize + TVDX(h).ABlock
+    Get TVDX(h).Fn, P + 1, B
+
+    D = 0
+    For R = 0 To TVDX(h).Lines - 1
+        If R And 1 Then O = (R \ 2) * 80 + 1 Else O = HB + (R \ 2) * 80 + 1
+        For X = 0 To 79
+            V = Asc(B, O + X)
+            TVD_PIX(D) = TVD_PAL(V \ 16)
+            TVD_PIX(D + 1) = TVD_PAL(V And 15)
+            D = D + 2
+        Next
+    Next
+    mi = _MemImage(TVDX(h).Img)
+    mp = _Mem(TVD_PIX())
+    _MemCopy mp, mp.OFFSET, D * 4 To mi, mi.OFFSET
+    _MemFree mp
+    _MemFree mi
+
+    TVDX(h).FrameIdx = Fr
+    TVDX(h).NewFrame = -1
+End Sub
+
+' The playback filter (TVDFILTER) over TVD_PCM(0 .. n-1), state kept per handle.
+Sub TVD_FILTER_PCM (h As Long, n As Long)
+    Dim I As Long, X As Double, Y As Double, K As Integer
+    For I = 0 To n - 1
+        X = TVD_PCM(I)
+        ' DC blocker
+        Y = X - TVD_FZ(h, 4) + TVD_FDC * TVD_FZ(h, 5)
+        TVD_FZ(h, 4) = X: TVD_FZ(h, 5) = Y
+        X = Y
+        ' two biquads (transposed direct form II)
+        For K = 1 To 2
+            Y = TVD_FB(K, 0) * X + TVD_FZ(h, K * 2 - 2)
+            TVD_FZ(h, K * 2 - 2) = TVD_FB(K, 1) * X - TVD_FB(K, 3) * Y + TVD_FZ(h, K * 2 - 1)
+            TVD_FZ(h, K * 2 - 1) = TVD_FB(K, 2) * X - TVD_FB(K, 4) * Y
+            X = Y
+        Next
+        If X > 1 Then X = 1
+        If X < -1 Then X = -1
+        TVD_PCM(I) = X
+    Next
+End Sub

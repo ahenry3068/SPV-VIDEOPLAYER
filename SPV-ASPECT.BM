@@ -68,6 +68,11 @@ Function SPVASPECT# (h As Long)
         End If
         Exit Function
     End If
+    If SPVX(h).VType = 87 And SPVHINT$(h) <> "A" Then
+        ' VESA: square pixels, and the frame is only as tall (or as wide) as the picture needs
+        If SPVX(h).FrameH > 0 Then SPVASPECT = SPVX(h).FrameW / SPVX(h).FrameH
+        Exit Function
+    End If
     Select Case SPVHINT$(h)
         Case "N": SPVASPECT = 4 / 3
         Case "W": SPVASPECT = 16 / 9

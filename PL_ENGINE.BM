@@ -19,6 +19,7 @@ $IncludeOnce
 
 '$Include:'C64FLOATS.BM'
 
+Const PL_VERSION$ = "2.5"
 Const VOLUME_SCALE = 1! / 200!
 Const MAX_VOLUME = 200
 Const KEY_SPACEBAR = 32
@@ -216,8 +217,9 @@ Sub SET_VIDEO_PARAMETERS
         If IS_WIDE_MOVIE Then PLAY_AR = 16 / 9
         If VIDEO_IS_TALL Then PLAY_AR = 9 / 16
         If K_TYPE Then PLAY_AR = 2 / 3
-        If PINFO.VType = 199 Then
+        If PINFO.VType = 199 Or PINFO.VType = 87 Then
             ' Amiga: aspect comes from the frame size and the NTSC / PAL pixel shape
+            ' VESA (87): square pixels, the frame is as tall as the picture needs
             A = VIDASPECT(PV)
             If A <= 0 Then A = 4 / 3
             PLAY_AR = A

@@ -1,7 +1,7 @@
 # SPV Video Player (X16 Movie Player)
 
 **A desktop player for SPV videos made by the X16 Movie Maker, that also plays ordinary video files through VLC.**
-Version 2.0 · MIT-0 licensed · by Anthony W. Henry
+Version 2.5 · MIT-0 licensed · by Anthony W. Henry
 
 `PLAYMOVIES-VID` plays every kind of **SPV** video the
 [X16 Movie Maker](https://github.com/ahenry3068/X16-MOVIEMAKER) makes (Commander X16,
@@ -16,7 +16,10 @@ PLAYMOVIES-VID [-PLAY] file [file ...]
 ```
 
 - Plays **SPV** videos of every type the Maker makes: X16 sprite and bitmap, high bandwidth,
-  MS-DOS (13h, Mode X, 16 color), Amiga, and the desktop-only MJPG and WebP videos.
+  MS-DOS (13h, Mode X, 16 color, VESA 640 x 480 / 800 x 600), Amiga, and the desktop-only MJPG and WebP videos.
+- Plays **TVD** videos for the Tandy 1000 (160 x 150, 16 colours, `TVD-HANDLES.BM`).
+- Plays **WildBits K2** `.vid` videos (F256BMV3 / BMV2: 320 x 176 or 320 x 88, 256 colours, MP3 sound,
+  `K2-HANDLES.BM`), as made by the Maker's WildBits K2 output and SprySloth's `convert.py`.
 - Plays ordinary video files (MP4, MKV, AVI, WebM, MOV, streams) through **VLC 3.x**.
 - Several files make a play list (Previous / Next).
 - Window with a menu bar, seek slider with elapsed and total time, buttons for Open, Info,

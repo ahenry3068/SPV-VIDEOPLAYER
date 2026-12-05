@@ -2,3 +2,6 @@
 PLAYMOVIES-VID
 PLAYMOVIES-VID.exe
 *.license.txt
+
+# Restore points (local only)
+RESTORE/

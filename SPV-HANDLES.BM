@@ -634,9 +634,10 @@ Function SPV_CLASSIFY% (h As Long)
             SPVX(h).IsSprite = _TRUE: SPVX(h).Padded = _TRUE
             If vt = 21 Or vt = 22 Then SPVX(h).AudioSep = _TRUE
             If vt = 21 Or vt = 26 Then SPVX(h).HasPal = _TRUE
-        Case 28, 86, 88
+        Case 28, 86, 87, 88
+            ' 87: VESA 640 x 480 / 800 x 600 (PLAYVSPV): laid out like 86, rows of FrameWidth bytes
             SPVX(h).Padded = _TRUE: SPVX(h).HasPal = _TRUE
-            If vt = 86 Or vt = 88 Then SPVX(h).IsVGA = _TRUE
+            If vt = 86 Or vt = 87 Or vt = 88 Then SPVX(h).IsVGA = _TRUE
             If vt = 88 Then SPVX(h).IsModeX = _TRUE
             If vt = 88 And SPVX(h).Hdr.BPP = 4 Then
                 ' VGA 16 color (MS-DOS EGA/VGA planar, BIOS mode 0Dh) = type 88 with BPP 4:

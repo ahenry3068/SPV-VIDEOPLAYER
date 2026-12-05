@@ -128,6 +128,16 @@ SUB __UI_LoadForm
     SetCaption __UI_NewID, "Frame rate reset (SPV)"
     Control(__UI_NewID).HasBorder = False
 
+    __UI_NewID = __UI_NewControl(__UI_Type_MenuBar, "mnuHelp", 40, 21, 192, 0, 0)
+    __UI_RegisterResult = 0
+    SetCaption __UI_NewID, "&Help"
+    Control(__UI_NewID).HasBorder = False
+
+    __UI_NewID = __UI_NewControl(__UI_Type_MenuItem, "mnuAbout", 230, 21, 0, 4, __UI_GetID("mnuHelp"))
+    __UI_RegisterResult = 0
+    SetCaption __UI_NewID, "&About X16 Movie Player..."
+    Control(__UI_NewID).HasBorder = False
+
     __UI_NewID = __UI_NewControl(__UI_Type_PictureBox, "VideoPB", 960, 514, 0, 22, 0)
     __UI_RegisterResult = 0
     Control(__UI_NewID).HasBorder = False
@@ -311,6 +321,8 @@ SUB __UI_AssignIDs
     mnuFpsUp = __UI_GetID("mnuFpsUp")
     mnuFpsDn = __UI_GetID("mnuFpsDn")
     mnuFpsReset = __UI_GetID("mnuFpsReset")
+    mnuHelp = __UI_GetID("mnuHelp")
+    mnuAbout = __UI_GetID("mnuAbout")
     VideoPB = __UI_GetID("VideoPB")
     InfoPB = __UI_GetID("InfoPB")
     CtlFR = __UI_GetID("CtlFR")

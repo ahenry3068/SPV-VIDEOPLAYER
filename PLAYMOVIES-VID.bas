@@ -1,8 +1,8 @@
-$ExeIcon:'./video-cam.ico'
+ $ExeIcon:'./video-cam.ico'
 $Let CHECK_ERRORS = FALSE
 '---------------------------------------------------------------------------------
 ' X16 Movie Player  -  InForm edition
-' Plays X16 SPV videos (and standard videos through VLC 3.x).
+' Plays X16 SPV videos, Tandy 1000 TVD videos, WildBits K2 .vid videos (and standard videos through VLC 3.x).
 ' Same name and command line as the original player:
 '     PLAYMOVIES-VID [-PLAY] file [file ...]
 '---------------------------------------------------------------------------------
@@ -34,3 +34,7 @@ If AppIcon < -1 Then _Icon AppIcon
 '$Include:'PL_EVENTS.BM'
 
 '$Include:'InForm/InForm.ui'
+
+TVDFILTER 2000
+
+

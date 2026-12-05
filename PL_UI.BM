@@ -166,10 +166,28 @@ Sub PL_Zoom
 End Sub
 
 ' ---------------------------------------------------------------------------------
+'  Help > About
+' ---------------------------------------------------------------------------------
+Sub PL_About
+    Dim M$, NL$
+    NL$ = Chr$(13)
+    M$ = "X16 Movie Player  (PLAYMOVIES-VID)" + NL$
+    M$ = M$ + "Version " + PL_VERSION$ + NL$ + NL$
+    M$ = M$ + "Plays the videos the X16 Movie Maker makes:" + NL$
+    M$ = M$ + "SPV (Commander X16, MS-DOS, Amiga, desktop), Tandy 1000 TVD" + NL$
+    M$ = M$ + "and WildBits K2 .vid, and ordinary video files through VLC." + NL$ + NL$
+    M$ = M$ + "AUTHOR: Anthony W. Henry" + NL$
+    M$ = M$ + "        (c) 2026" + NL$ + NL$
+    M$ = M$ + "Distributed under the MIT no attribution license" + NL$
+    M$ = M$ + "https://opensource.org/license/mit-0"
+    _MessageBox "About X16 Movie Player", M$, "info"
+End Sub
+
+' ---------------------------------------------------------------------------------
 '  full screen
 ' ---------------------------------------------------------------------------------
 Sub PL_SetMenus (v As Integer)
-    PL_Vis mnuFile, v: PL_Vis mnuPlay, v: PL_Vis mnuView, v: PL_Vis mnuVideo, v
+    PL_Vis mnuFile, v: PL_Vis mnuPlay, v: PL_Vis mnuView, v: PL_Vis mnuVideo, v: PL_Vis mnuHelp, v
 End Sub
 
 Sub PL_ToggleFS
@@ -449,6 +467,47 @@ Sub PL_BuildInfo
         Else
             PL_Row "Sample rate", PL_Commas(INPUT_SAMPLE_RATE) + " Hz  (VERA rate byte " + _Trim$(Str$(PINFO.VeraRate)) + ")"
         End If
+    ElseIf PINFO.Lib = VID_TYPE_TVD Then
+        PL_Row "Type", "TVD   Tandy 1000 video (TX / mode 8 band)"
+        PL_Row "Play length", PL_TimeStr(PINFO.Length)
+        If USE_BOOKMARK Then
+            PL_Row "Bookmark", PL_TimeStr(BOOKMARK_SECS)
+            PL_Row "Remaining", PL_TimeStr(PINFO.Length - BOOKMARK_SECS)
+        End If
+        PL_Blank
+        PL_Row "FPS", _Trim$(Str$(PINFO.FPSByte))
+        PL_Row "Frames", PL_Commas(PINFO.NumFrames)
+        PL_Blank
+        PL_Row "Frame resolution", _Trim$(Str$(PINFO.FrameW)) + " x " + _Trim$(Str$(PINFO.FrameH)) + ", 16 colours"
+        PL_Row "Aspect ratio", "16:9"
+        PL_Row "Frame size", PL_Commas(PINFO.FrameBufSize) + " bytes"
+        PL_Blank
+        PL_Row "Audio", "4 bit SN76496 volume, mono"
+        PL_Row "Sample rate", PL_Commas(PINFO.SampleRate) + " Hz"
+        PL_Row "Audio frame size", PL_Commas(PINFO.AudioFrameSize) + " bytes"
+        If STD_FILE_SIZE > 0 Then PL_Row "File size", PL_Commas(STD_FILE_SIZE) + " bytes"
+    ElseIf PINFO.Lib = VID_TYPE_K2 Then
+        PL_Row "Type", "F256BMV" + _Trim$(Str$(PINFO.VType)) + "   WildBits K2 video"
+        PL_Row "Play length", PL_TimeStr(PINFO.Length)
+        If USE_BOOKMARK Then
+            PL_Row "Bookmark", PL_TimeStr(BOOKMARK_SECS)
+            PL_Row "Remaining", PL_TimeStr(PINFO.Length - BOOKMARK_SECS)
+        End If
+        PL_Blank
+        PL_Row "FPS", _Trim$(Str$(PINFO.FPSByte))
+        PL_Row "Frames", PL_Commas(PINFO.NumFrames)
+        PL_Blank
+        PL_Row "Frame resolution", _Trim$(Str$(PINFO.FrameW)) + " x " + _Trim$(Str$(PINFO.FrameH)) + ", 256 colours (24 bit palette)"
+        If PINFO.FrameH <= 120 Then PL_Row "Shown as", _Trim$(Str$(PINFO.FrameW)) + " x " + _Trim$(Str$(PINFO.FrameH * 2)) + " (each row twice)"
+        PL_Row "Aspect ratio", Left$(_Trim$(Str$(PLAY_AR)), 5) + " : 1"
+        PL_Row "Frame size", PL_Commas(PINFO.FrameBufSize) + " bytes"
+        PL_Blank
+        T$ = "MP3"
+        If PINFO.Kbps > 0 Then T$ = T$ + ", " + _Trim$(Str$(PINFO.Kbps)) + " kbps"
+        PL_Row "Audio", T$
+        If PINFO.SampleRate > 0 Then PL_Row "Sample rate", PL_Commas(PINFO.SampleRate) + " Hz"
+        PL_Row "MP3 bytes", PL_Commas(PINFO.AudioFileSize)
+        If STD_FILE_SIZE > 0 Then PL_Row "File size", PL_Commas(STD_FILE_SIZE) + " bytes"
     Else
         T$ = UCase$(Mid$(GetFileExt(VIDEO_FILE$), 2))
         If T$ = "" Then T$ = "STREAM"
@@ -859,7 +918,7 @@ End Sub
 
 Sub PL_OpenDialog
     Dim F$, Filt$
-    Filt$ = "*.SPV|*.spv|*.MP4|*.mp4|*.MKV|*.mkv|*.AVI|*.avi|*.MOV|*.mov|*.WEBM|*.webm|*.M4V|*.m4v|*.WMV|*.wmv|*.MPG|*.mpg|*.MPEG|*.mpeg|*.FLV|*.flv|*.TS|*.ts|*.M2TS|*.m2ts|*.OGV|*.ogv|*.3GP|*.3gp"
+    Filt$ = "*.SPV|*.spv|*.TVD|*.tvd|*.VID|*.vid|*.MP4|*.mp4|*.MKV|*.mkv|*.AVI|*.avi|*.MOV|*.mov|*.WEBM|*.webm|*.M4V|*.m4v|*.WMV|*.wmv|*.MPG|*.mpg|*.MPEG|*.mpeg|*.FLV|*.flv|*.TS|*.ts|*.M2TS|*.m2ts|*.OGV|*.ogv|*.3GP|*.3gp"
     F$ = _OpenFileDialog$("Movie Player - Select Video File(s) to Play", "", Filt$, "Video Files", -1)
     If F$ = "" Then Exit Sub
     If PL_FS Then PL_ToggleFS

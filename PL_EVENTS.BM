@@ -61,6 +61,7 @@ Sub __UI_Click (id As Long)
         Case mnuFpsUp: PL_Fps 1
         Case mnuFpsDn: PL_Fps -1
         Case mnuFpsReset: PL_Fps 0
+        Case mnuAbout: PL_About
         Case mnuExit: PL_Quit
     End Select
 End Sub

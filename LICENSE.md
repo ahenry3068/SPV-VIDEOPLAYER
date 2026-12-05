@@ -19,9 +19,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-This covers the X16 Movie Player source code (including the `SPV-HANDLES`, `VLC-HANDLES`
-and `VID-HANDLES` libraries and `qbvlc.h`), the X16 player template, the tests and the
-test video. It does not cover the third-party components below.
+This covers the X16 Movie Player source code (including the `SPV-HANDLES`, `TVD-HANDLES`,
+`VLC-HANDLES` and `VID-HANDLES` libraries and `qbvlc.h`), the X16 player
+template, the tests and the test video. It does not cover the third-party components below.
 
 ## Third-party components
 
@@ -33,4 +33,3 @@ test video. It does not cover the third-party components below.
 | **QB64-PE runtime** | Inside every compiled program | MIT style. The compiler writes the text to `<program>.license.txt`; ship it with released builds |
 | **tinyfiledialogs** | Inside the QB64-PE runtime | zlib. Same license file as above |
 | **VLC (libvlc 3.x)** | Not included. Installed by the user and loaded at run time by `qbvlc.h` | LGPL 2.1 or later |
-

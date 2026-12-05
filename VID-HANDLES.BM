@@ -1,11 +1,14 @@
 $IncludeOnce
 '=============================================================================
-'  VID-HANDLES.BM    -    WRAPPER over SPV-HANDLES.BM and VLC-HANDLES.BM
+'  VID-HANDLES.BM    -    WRAPPER over SPV-HANDLES.BM, TVD-HANDLES.BM,
+'                          K2-HANDLES.BM and VLC-HANDLES.BM
 '
 '  One set of commands for every video.  VIDOPEN looks at the file and picks
 '  the library:
 '
 '       first 4 bytes = "SPRV"  (or a .SPV name that failed that test)  -> SPV
+'       first 4 bytes = "TVD1"  (or a .TVD name that failed that test)  -> TVD
+'       first 4 bytes = "F256"  (WildBits K2 / F256 .vid)                 -> K2
 '       anything else, or a URL ("://")                                 -> VLC
 '
 '  Every other VID command remembers which library owns the handle and calls
@@ -34,9 +37,11 @@ $IncludeOnce
 '  VIDGETINFO h&, Info AS VIDINFO   fills a record describing the video
 '  VIDSETFPS h&, fps#  VIDNOMFPS#(h&)   SPV only: change / read the frame rate
 '
-'  VIDTYPE%(h&) returns VID_TYPE_SPV (1) or VID_TYPE_VLC (2).
+'  VIDTYPE%(h&) returns VID_TYPE_SPV (1), VID_TYPE_VLC (2), VID_TYPE_TVD (3)
+'  (Tandy 1000 video, see TVD-HANDLES.BM) or VID_TYPE_K2 (4) (WildBits K2
+'  F256BMV3 .vid, see K2-HANDLES.BM).
 '
-'  TIMER:  only SPV videos need ON TIMER.  Start it once in your main program
+'  TIMER:  only SPV, TVD and K2 videos need ON TIMER.  Start it once in your main program
 '  exactly as before (it does no harm if you only play VLC videos):
 '
 '       T1 = _FREETIMER
@@ -52,10 +57,14 @@ $IncludeOnce
 '$INCLUDE:'SPV-HANDLES.BM'
 '$INCLUDE:'SPV-ASPECT.BM'
 '$INCLUDE:'SPV-EXTRA.BM'
+'$INCLUDE:'TVD-HANDLES.BM'
+'$INCLUDE:'K2-HANDLES.BM'
 
 Const VID_TYPE_SPV = 1
 Const VID_TYPE_VLC = 2
-Const VID_MAX_VIDEOS = SPV_MAX_VIDEOS + VLC_MAX_VIDEOS
+Const VID_TYPE_TVD = 3
+Const VID_TYPE_K2 = 4
+Const VID_MAX_VIDEOS = SPV_MAX_VIDEOS + VLC_MAX_VIDEOS + TVD_MAX_VIDEOS + K2_MAX_VIDEOS
 Const VID_TICK_SECONDS = SPV_TICK_SECONDS
 
 Type VIDH_SLOT
@@ -95,6 +104,7 @@ Type VIDINFO
     SampleRate As Long
     RateFromFPS As Integer
     VeraRate As Integer
+    Kbps As Long ' K2: the MP3's bit rate
 End Type
 
 Dim Shared VIDX(1 To VID_MAX_VIDEOS) As VIDH_SLOT
@@ -125,6 +135,12 @@ Function VIDOPEN& (FileName$)
     If Lb = VID_TYPE_SPV Then
         Sh = SPVOPEN(FileName$)
         If Sh = 0 Then VID_ERRMSG = SPVERROR$
+    ElseIf Lb = VID_TYPE_TVD Then
+        Sh = TVDOPEN(FileName$)
+        If Sh = 0 Then VID_ERRMSG = TVDERROR$
+    ElseIf Lb = VID_TYPE_K2 Then
+        Sh = K2OPEN(FileName$)
+        If Sh = 0 Then VID_ERRMSG = K2ERROR$
     Else
         Sh = VLCOPEN(FileName$)
         If Sh = 0 Then VID_ERRMSG = VLCERROR$
@@ -139,42 +155,82 @@ End Function
 
 Sub VIDPLAY (v As Long)
     If Not VID_VALID(v) Then Exit Sub
-    If VIDX(v).Lib = VID_TYPE_SPV Then SPVPLAY VIDX(v).H Else VLCPLAY VIDX(v).H
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: SPVPLAY VIDX(v).H
+        Case VID_TYPE_TVD: TVDPLAY VIDX(v).H
+        Case VID_TYPE_K2: K2PLAY VIDX(v).H
+        Case Else: VLCPLAY VIDX(v).H
+    End Select
 End Sub
 
 Sub VIDLOOP (v As Long)
     If Not VID_VALID(v) Then Exit Sub
-    If VIDX(v).Lib = VID_TYPE_SPV Then SPVLOOP VIDX(v).H Else VLCLOOP VIDX(v).H
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: SPVLOOP VIDX(v).H
+        Case VID_TYPE_TVD: TVDLOOP VIDX(v).H
+        Case VID_TYPE_K2: K2LOOP VIDX(v).H
+        Case Else: VLCLOOP VIDX(v).H
+    End Select
 End Sub
 
 Sub VIDPAUSE (v As Long)
     If Not VID_VALID(v) Then Exit Sub
-    If VIDX(v).Lib = VID_TYPE_SPV Then SPVPAUSE VIDX(v).H Else VLCPAUSE VIDX(v).H
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: SPVPAUSE VIDX(v).H
+        Case VID_TYPE_TVD: TVDPAUSE VIDX(v).H
+        Case VID_TYPE_K2: K2PAUSE VIDX(v).H
+        Case Else: VLCPAUSE VIDX(v).H
+    End Select
 End Sub
 
 Sub VIDSTOP (v As Long)
     If Not VID_VALID(v) Then Exit Sub
-    If VIDX(v).Lib = VID_TYPE_SPV Then SPVSTOP VIDX(v).H Else VLCSTOP VIDX(v).H
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: SPVSTOP VIDX(v).H
+        Case VID_TYPE_TVD: TVDSTOP VIDX(v).H
+        Case VID_TYPE_K2: K2STOP VIDX(v).H
+        Case Else: VLCSTOP VIDX(v).H
+    End Select
 End Sub
 
 Sub VIDSETPOS (v As Long, Secs As Single)
     If Not VID_VALID(v) Then Exit Sub
-    If VIDX(v).Lib = VID_TYPE_SPV Then SPVSETPOS VIDX(v).H, Secs Else VLCSETPOS VIDX(v).H, Secs
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: SPVSETPOS VIDX(v).H, Secs
+        Case VID_TYPE_TVD: TVDSETPOS VIDX(v).H, Secs
+        Case VID_TYPE_K2: K2SETPOS VIDX(v).H, Secs
+        Case Else: VLCSETPOS VIDX(v).H, Secs
+    End Select
 End Sub
 
 Sub VIDVOL (v As Long, Vol As Single)
     If Not VID_VALID(v) Then Exit Sub
-    If VIDX(v).Lib = VID_TYPE_SPV Then SPVVOL VIDX(v).H, Vol Else VLCVOL VIDX(v).H, Vol
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: SPVVOL VIDX(v).H, Vol
+        Case VID_TYPE_TVD: TVDVOL VIDX(v).H, Vol
+        Case VID_TYPE_K2: K2VOL VIDX(v).H, Vol
+        Case Else: VLCVOL VIDX(v).H, Vol
+    End Select
 End Sub
 
 Sub VIDLIMIT (v As Long, Secs As Single)
     If Not VID_VALID(v) Then Exit Sub
-    If VIDX(v).Lib = VID_TYPE_SPV Then SPVLIMIT VIDX(v).H, Secs Else VLCLIMIT VIDX(v).H, Secs
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: SPVLIMIT VIDX(v).H, Secs
+        Case VID_TYPE_TVD: TVDLIMIT VIDX(v).H, Secs
+        Case VID_TYPE_K2: K2LIMIT VIDX(v).H, Secs
+        Case Else: VLCLIMIT VIDX(v).H, Secs
+    End Select
 End Sub
 
 Sub VIDCLOSE (v As Long)
     If Not VID_VALID(v) Then Exit Sub
-    If VIDX(v).Lib = VID_TYPE_SPV Then SPVCLOSE VIDX(v).H Else VLCCLOSE VIDX(v).H
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: SPVCLOSE VIDX(v).H
+        Case VID_TYPE_TVD: TVDCLOSE VIDX(v).H
+        Case VID_TYPE_K2: K2CLOSE VIDX(v).H
+        Case Else: VLCCLOSE VIDX(v).H
+    End Select
     VIDX(v).InUse = _FALSE
     VIDX(v).Lib = 0
     VIDX(v).H = 0
@@ -183,6 +239,8 @@ End Sub
 Sub VIDCLOSEALL
     Dim I As Long
     SPVCLOSEALL
+    TVDCLOSEALL
+    K2CLOSEALL
     VLCCLOSEALL
     For I = 1 To VID_MAX_VIDEOS
         VIDX(I).InUse = _FALSE
@@ -194,67 +252,122 @@ End Sub
 Function VIDPLAYING% (v As Long)
     VIDPLAYING = _FALSE
     If Not VID_VALID(v) Then Exit Function
-    If VIDX(v).Lib = VID_TYPE_SPV Then VIDPLAYING = SPVPLAYING(VIDX(v).H) Else VIDPLAYING = VLCPLAYING(VIDX(v).H)
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: VIDPLAYING = SPVPLAYING(VIDX(v).H)
+        Case VID_TYPE_TVD: VIDPLAYING = TVDPLAYING(VIDX(v).H)
+        Case VID_TYPE_K2: VIDPLAYING = K2PLAYING(VIDX(v).H)
+        Case Else: VIDPLAYING = VLCPLAYING(VIDX(v).H)
+    End Select
 End Function
 
 Function VIDPAUSED% (v As Long)
     VIDPAUSED = _FALSE
     If Not VID_VALID(v) Then Exit Function
-    If VIDX(v).Lib = VID_TYPE_SPV Then VIDPAUSED = SPVPAUSED(VIDX(v).H) Else VIDPAUSED = VLCPAUSED(VIDX(v).H)
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: VIDPAUSED = SPVPAUSED(VIDX(v).H)
+        Case VID_TYPE_TVD: VIDPAUSED = TVDPAUSED(VIDX(v).H)
+        Case VID_TYPE_K2: VIDPAUSED = K2PAUSED(VIDX(v).H)
+        Case Else: VIDPAUSED = VLCPAUSED(VIDX(v).H)
+    End Select
 End Function
 
 Function VIDLEN# (v As Long)
     VIDLEN = 0
     If Not VID_VALID(v) Then Exit Function
-    If VIDX(v).Lib = VID_TYPE_SPV Then VIDLEN = SPVLEN(VIDX(v).H) Else VIDLEN = VLCLEN(VIDX(v).H)
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: VIDLEN = SPVLEN(VIDX(v).H)
+        Case VID_TYPE_TVD: VIDLEN = TVDLEN(VIDX(v).H)
+        Case VID_TYPE_K2: VIDLEN = K2LEN(VIDX(v).H)
+        Case Else: VIDLEN = VLCLEN(VIDX(v).H)
+    End Select
 End Function
 
 Function VIDGETPOS# (v As Long)
     VIDGETPOS = 0
     If Not VID_VALID(v) Then Exit Function
-    If VIDX(v).Lib = VID_TYPE_SPV Then VIDGETPOS = SPVGETPOS(VIDX(v).H) Else VIDGETPOS = VLCGETPOS(VIDX(v).H)
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: VIDGETPOS = SPVGETPOS(VIDX(v).H)
+        Case VID_TYPE_TVD: VIDGETPOS = TVDGETPOS(VIDX(v).H)
+        Case VID_TYPE_K2: VIDGETPOS = K2GETPOS(VIDX(v).H)
+        Case Else: VIDGETPOS = VLCGETPOS(VIDX(v).H)
+    End Select
 End Function
 
 Function VIDIMAGE& (v As Long)
     VIDIMAGE = 0
     If Not VID_VALID(v) Then Exit Function
-    If VIDX(v).Lib = VID_TYPE_SPV Then VIDIMAGE = SPVIMAGE(VIDX(v).H) Else VIDIMAGE = VLCIMAGE(VIDX(v).H)
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: VIDIMAGE = SPVIMAGE(VIDX(v).H)
+        Case VID_TYPE_TVD: VIDIMAGE = TVDIMAGE(VIDX(v).H)
+        Case VID_TYPE_K2: VIDIMAGE = K2IMAGE(VIDX(v).H)
+        Case Else: VIDIMAGE = VLCIMAGE(VIDX(v).H)
+    End Select
 End Function
 
 Function VIDNEWFRAME% (v As Long)
     VIDNEWFRAME = _FALSE
     If Not VID_VALID(v) Then Exit Function
-    If VIDX(v).Lib = VID_TYPE_SPV Then VIDNEWFRAME = SPVNEWFRAME(VIDX(v).H) Else VIDNEWFRAME = VLCNEWFRAME(VIDX(v).H)
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: VIDNEWFRAME = SPVNEWFRAME(VIDX(v).H)
+        Case VID_TYPE_TVD: VIDNEWFRAME = TVDNEWFRAME(VIDX(v).H)
+        Case VID_TYPE_K2: VIDNEWFRAME = K2NEWFRAME(VIDX(v).H)
+        Case Else: VIDNEWFRAME = VLCNEWFRAME(VIDX(v).H)
+    End Select
 End Function
 
 Function VIDWIDTH& (v As Long)
     VIDWIDTH = 0
     If Not VID_VALID(v) Then Exit Function
-    If VIDX(v).Lib = VID_TYPE_SPV Then VIDWIDTH = SPVWIDTH(VIDX(v).H) Else VIDWIDTH = VLCWIDTH(VIDX(v).H)
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: VIDWIDTH = SPVWIDTH(VIDX(v).H)
+        Case VID_TYPE_TVD: VIDWIDTH = TVDWIDTH(VIDX(v).H)
+        Case VID_TYPE_K2: VIDWIDTH = K2WIDTH(VIDX(v).H)
+        Case Else: VIDWIDTH = VLCWIDTH(VIDX(v).H)
+    End Select
 End Function
 
 Function VIDHEIGHT& (v As Long)
     VIDHEIGHT = 0
     If Not VID_VALID(v) Then Exit Function
-    If VIDX(v).Lib = VID_TYPE_SPV Then VIDHEIGHT = SPVHEIGHT(VIDX(v).H) Else VIDHEIGHT = VLCHEIGHT(VIDX(v).H)
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: VIDHEIGHT = SPVHEIGHT(VIDX(v).H)
+        Case VID_TYPE_TVD: VIDHEIGHT = TVDHEIGHT(VIDX(v).H)
+        Case VID_TYPE_K2: VIDHEIGHT = K2HEIGHT(VIDX(v).H)
+        Case Else: VIDHEIGHT = VLCHEIGHT(VIDX(v).H)
+    End Select
 End Function
 
 Function VIDFPS# (v As Long)
     VIDFPS = 0
     If Not VID_VALID(v) Then Exit Function
-    If VIDX(v).Lib = VID_TYPE_SPV Then VIDFPS = SPVFPS(VIDX(v).H) Else VIDFPS = VLCFPS(VIDX(v).H)
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: VIDFPS = SPVFPS(VIDX(v).H)
+        Case VID_TYPE_TVD: VIDFPS = TVDFPS(VIDX(v).H)
+        Case VID_TYPE_K2: VIDFPS = K2FPS(VIDX(v).H)
+        Case Else: VIDFPS = VLCFPS(VIDX(v).H)
+    End Select
 End Function
 
 Function VIDFRAMES& (v As Long)
     VIDFRAMES = 0
     If Not VID_VALID(v) Then Exit Function
-    If VIDX(v).Lib = VID_TYPE_SPV Then VIDFRAMES = SPVFRAMES(VIDX(v).H) Else VIDFRAMES = VLCFRAMES(VIDX(v).H)
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: VIDFRAMES = SPVFRAMES(VIDX(v).H)
+        Case VID_TYPE_TVD: VIDFRAMES = TVDFRAMES(VIDX(v).H)
+        Case VID_TYPE_K2: VIDFRAMES = K2FRAMES(VIDX(v).H)
+        Case Else: VIDFRAMES = VLCFRAMES(VIDX(v).H)
+    End Select
 End Function
 
 Function VIDFRAME& (v As Long)
     VIDFRAME = 0
     If Not VID_VALID(v) Then Exit Function
-    If VIDX(v).Lib = VID_TYPE_SPV Then VIDFRAME = SPVFRAME(VIDX(v).H) Else VIDFRAME = VLCFRAME(VIDX(v).H)
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: VIDFRAME = SPVFRAME(VIDX(v).H)
+        Case VID_TYPE_TVD: VIDFRAME = TVDFRAME(VIDX(v).H)
+        Case VID_TYPE_K2: VIDFRAME = K2FRAME(VIDX(v).H)
+        Case Else: VIDFRAME = VLCFRAME(VIDX(v).H)
+    End Select
 End Function
 
 Function VIDTYPE% (v As Long)
@@ -270,25 +383,45 @@ End Function
 Function VIDHINT$ (v As Long)
     VIDHINT = ""
     If Not VID_VALID(v) Then Exit Function
-    If VIDX(v).Lib = VID_TYPE_SPV Then VIDHINT = SPVHINT(VIDX(v).H) Else VIDHINT = VLCHINT(VIDX(v).H)
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: VIDHINT = SPVHINT(VIDX(v).H)
+        Case VID_TYPE_TVD: VIDHINT = TVDHINT(VIDX(v).H)
+        Case VID_TYPE_K2: VIDHINT = K2HINT(VIDX(v).H)
+        Case Else: VIDHINT = VLCHINT(VIDX(v).H)
+    End Select
 End Function
 
 Function VIDASPECT# (v As Long)
     VIDASPECT = 0
     If Not VID_VALID(v) Then Exit Function
-    If VIDX(v).Lib = VID_TYPE_SPV Then VIDASPECT = SPVASPECT(VIDX(v).H) Else VIDASPECT = VLCASPECT(VIDX(v).H)
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: VIDASPECT = SPVASPECT(VIDX(v).H)
+        Case VID_TYPE_TVD: VIDASPECT = TVDASPECT(VIDX(v).H)
+        Case VID_TYPE_K2: VIDASPECT = K2ASPECT(VIDX(v).H)
+        Case Else: VIDASPECT = VLCASPECT(VIDX(v).H)
+    End Select
 End Function
 
 Function VIDCROPX& (v As Long)
     VIDCROPX = 0
     If Not VID_VALID(v) Then Exit Function
-    If VIDX(v).Lib = VID_TYPE_SPV Then VIDCROPX = SPVCROPX(VIDX(v).H) Else VIDCROPX = VLCCROPX(VIDX(v).H)
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: VIDCROPX = SPVCROPX(VIDX(v).H)
+        Case VID_TYPE_TVD: VIDCROPX = TVDCROPX(VIDX(v).H)
+        Case VID_TYPE_K2: VIDCROPX = K2CROPX(VIDX(v).H)
+        Case Else: VIDCROPX = VLCCROPX(VIDX(v).H)
+    End Select
 End Function
 
 Function VIDCROPW& (v As Long)
     VIDCROPW = 0
     If Not VID_VALID(v) Then Exit Function
-    If VIDX(v).Lib = VID_TYPE_SPV Then VIDCROPW = SPVCROPW(VIDX(v).H) Else VIDCROPW = VLCCROPW(VIDX(v).H)
+    Select Case VIDX(v).Lib
+        Case VID_TYPE_SPV: VIDCROPW = SPVCROPW(VIDX(v).H)
+        Case VID_TYPE_TVD: VIDCROPW = TVDCROPW(VIDX(v).H)
+        Case VID_TYPE_K2: VIDCROPW = K2CROPW(VIDX(v).H)
+        Case Else: VIDCROPW = VLCCROPW(VIDX(v).H)
+    End Select
 End Function
 
 ' Draw the current frame into the box (x1,y1)-(x2,y2) of the current _DEST,
@@ -318,7 +451,7 @@ Sub VIDPUT (v As Long, X1 As Long, Y1 As Long, X2 As Long, Y2 As Long)
     DX = X1 + (BW - DW) \ 2
     DY = Y1 + (BH - DH) \ 2
 
-    ' crisp pixels for SPV bitmap videos, smooth scaling for photographic video
+    ' crisp pixels for SPV bitmap, TVD and K2 videos, smooth scaling for photographic video
     Smooth = (VIDX(v).Lib = VID_TYPE_VLC)
     If VIDX(v).Lib = VID_TYPE_SPV Then Smooth = SPVX(VIDX(v).H).IsMJPG
 
@@ -374,6 +507,41 @@ Sub VIDGETINFO (v As Long, Inf As VIDINFO)
         Inf.SampleRate = SPVX(s).InRate
         Inf.RateFromFPS = (SPVX(s).ExactRate Or SPVX(s).AudioSep)
         Inf.VeraRate = SPVX(s).Hdr.VeraRATE
+    ElseIf VIDX(v).Lib = VID_TYPE_TVD Then
+        Inf.VType = 0
+        Inf.NumFrames = TVDX(s).NumFrames
+        Inf.FrameW = 160
+        Inf.FrameH = TVDX(s).Lines
+        Inf.BPP = 4
+        Inf.FPSByte = TVDX(s).FPS
+        Inf.FPSEncoded = TVDX(s).FPS
+        Inf.FPSTrue = TVDX(s).TrueFPS
+        Inf.Length = TVDLEN(s)
+        Inf.Hint = "W"
+        Inf.PalBits = 4
+        Inf.FrameBufSize = 2 * TVDX(s).Half
+        Inf.AudioFrameSize = TVDX(s).ABlock
+        Inf.Channels = 1
+        Inf.SampleRate = TVDX(s).Rate
+        Inf.RateFromFPS = -1
+    ElseIf VIDX(v).Lib = VID_TYPE_K2 Then
+        Inf.VType = K2VERSION(s)
+        Inf.NumFrames = K2FRAMES(s)
+        Inf.FrameW = K2WIDTH(s)
+        Inf.FrameH = K2HEIGHT(s)
+        Inf.BPP = 8
+        Inf.FPSByte = K2X(s).FPS
+        Inf.FPSEncoded = K2FPS(s)
+        Inf.FPSTrue = K2FPS(s)
+        Inf.Length = K2LEN(s)
+        Inf.Hint = K2HINT(s)
+        Inf.PalBits = 24
+        Inf.FrameBufSize = K2WIDTH(s) * K2HEIGHT(s)
+        Inf.PalBufSize = 1024
+        Inf.Channels = 2
+        Inf.SampleRate = K2MP3RATE(s)
+        Inf.AudioFileSize = K2X(s).MP3Bytes
+        Inf.Kbps = K2KBPS(s)
     Else
         Inf.FrameW = VLCWIDTH(s)
         Inf.FrameH = VLCHEIGHT(s)
@@ -397,9 +565,11 @@ Function VIDNOMFPS# (v As Long)
     If VIDX(v).Lib = VID_TYPE_SPV Then VIDNOMFPS = SPVNOMFPS(VIDX(v).H)
 End Function
 
-' ON TIMER handler.  Drives SPV playback; VLC videos do not need it.
+' ON TIMER handler.  Drives SPV, TVD and K2 playback; VLC videos do not need it.
 Sub VIDTICK
     SPVTICK
+    TVDTICK
+    K2TICK
 End Sub
 
 '=============================================================================
@@ -416,13 +586,15 @@ End Function
 Function VID_DETECT% (FileName$)
     Dim Fn As Integer
     Dim Id As String * 4
-    Dim IsSpvName As Integer
+    Dim IsSpvName As Integer, IsTvdName As Integer
     VID_DETECT = VID_TYPE_VLC
     If InStr(FileName$, "://") > 0 Then Exit Function
     IsSpvName = (UCase$(Right$(FileName$, 4)) = ".SPV")
+    IsTvdName = (UCase$(Right$(FileName$, 4)) = ".TVD")
     If Not _FileExists(FileName$) Then
         ' let the chosen library report "File not found"
         If IsSpvName Then VID_DETECT = VID_TYPE_SPV
+        If IsTvdName Then VID_DETECT = VID_TYPE_TVD
         Exit Function
     End If
     Fn = FreeFile
@@ -430,8 +602,12 @@ Function VID_DETECT% (FileName$)
     If LOF(Fn) >= 4 Then
         Get Fn, 1, Id
         If Id = "SPRV" Then VID_DETECT = VID_TYPE_SPV
+        If Id = "TVD1" Then VID_DETECT = VID_TYPE_TVD
+        If Id = "F256" Then VID_DETECT = VID_TYPE_K2
     End If
     Close Fn
-    ' a .SPV file with a bad header goes to SPV so you get its error message
+    ' a .SPV / .TVD file with a bad header goes to its library so you get its
+    ' error message
     If IsSpvName Then VID_DETECT = VID_TYPE_SPV
+    If IsTvdName Then VID_DETECT = VID_TYPE_TVD
 End Function
