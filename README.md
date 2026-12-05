@@ -28,7 +28,15 @@ PLAYMOVIES-VID [-PLAY] file [file ...]
 - **Information page** with the file details (type, size, frame rate, audio, aspect) and a small live picture.
 - **Bookmarks:** stop in the middle and the next play resumes there (`.MARK` files for SPV,
   the same format the X16 player uses).
-- **File > Write X16 .PRG player** writes a ready-to-run X16 program for the video.
+- **File > Write platform player** writes the stand-alone player of the open video's own platform next to it
+  (the item's name says which, and it is greyed out for desktop-only videos, VLC files and addresses):
+  - Commander X16 SPV: `MOVIE.PRG`
+  - MS-DOS VGA SPV (VTYPE 86/88): `PLAYSPV.EXE` + `MOVIE.BAT`; VESA SPV (VTYPE 87): `PLAYVSPV.EXE` + `MOVIE.BAT`
+  - Tandy 1000 TVD: `TPLAY.EXE` + `MOVIE.BAT` (the MS-DOS and Tandy players need an 8.3 video name)
+  - WildBits K2 .vid: `MOVIE.pgz`, for the 25 MHz or the 12.5 MHz SD core (it asks); the K2 player is SprySloth's
+    ([wildbits-video-player](https://github.com/cmassat/wildbits-video-player/tree/sd-25mhz-core), MIT, see `LICENSE-K2PLAYER.txt`)
+  - Amiga SPV (VTYPE 199): `MOVIE`, a Shell program (Kickstart 2.0+) that plays `MOVIE.SPV` from its own folder;
+    the name must fit an Amiga disk (30 characters)
 - Keys: Space play/pause, Left/Right seek, Up/Down volume, M mute, F full screen, Z zoom,
   I information, O open, PgUp/PgDn previous/next, U/D/R frame rate up/down/reset (SPV), Esc leaves full screen, stops, and quits.
 

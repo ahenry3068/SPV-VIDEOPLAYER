@@ -9,6 +9,14 @@ $Let CHECK_ERRORS = FALSE
 Option _Explicit
 
 $Embed:'./VIDPLAY-TEMPLATE.PRG','x16player'
+' the other platforms' players for File > Write platform player
+$Embed:'./PLAYSPV.EXE','dosplayer'
+$Embed:'./PLAYVSPV.EXE','vesaplayer'
+$Embed:'./TPLAY.EXE','tandyplayer'
+' the WildBits K2 video player templates (SprySloth, MIT, see LICENSE-K2PLAYER.txt)
+$Embed:'./K2PLAY-TEMPLATE.PGZ','k2player'
+$Embed:'./K2PLAY-TEMPLATE-12.PGZ','k2player12'
+$Embed:'./AMIPLAY-TEMPLATE','amiplayer'
 $Embed:'./InForm/resources/NotoMono-Regular.ttf','monofont'
 $Embed:'./video-cam.ico','camicon'
 

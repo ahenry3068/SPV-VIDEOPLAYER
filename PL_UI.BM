@@ -661,7 +661,10 @@ Sub PL_UpdateUI
     PL_En mnuPrev, (MULTI_PLAY And PL_LISTPOS > 0)
     PL_En mnuNext, (MULTI_PLAY And PL_LISTPOS < VIDEO_FILE_COUNT - 1)
     PL_En mnuInfo, hv: PL_En mnuZoom, hv
-    PL_En mnuWritePrg, (hv And PV_IS_SPV)
+    Dim mp As Integer
+    mp = PL_Platform
+    PL_En mnuWritePrg, (mp <> 0)
+    PL_Cap mnuWritePrg, PL_MiniCap$(mp)
     PL_En mnuRemBM, (hv And USE_BOOKMARK)
     PL_En mnuFpsUp, (hv And PV_IS_SPV): PL_En mnuFpsDn, (hv And PV_IS_SPV): PL_En mnuFpsReset, (hv And PV_IS_SPV)
     If IS_MUTED Then PL_Cap MuteBtn, "Unmute": PL_Cap mnuMute, "Unmute" Else PL_Cap MuteBtn, "Mute": PL_Cap mnuMute, "Mute"
@@ -1224,10 +1227,139 @@ Sub PL_UrlGo
     End If
 End Sub
 
+' ---------------------------------------------------------------------------------
+'  File > Write platform player: the stand-alone player of the open video's own
+'  platform, written next to the video (as the Movie Maker does after a conversion)
+' ---------------------------------------------------------------------------------
+Const PL_PLAT_X16 = 1, PL_PLAT_VGA = 2, PL_PLAT_VESA = 3, PL_PLAT_TANDY = 4, PL_PLAT_K2 = 5, PL_PLAT_AMIGA = 6
+
+' the platform of the open video, 0 = none (desktop only, VLC, an address)
+Function PL_Platform% ()
+    PL_Platform = 0
+    If Not VIDEO_OPEN Then Exit Function
+    If PL_IsURL(VIDEO_FILE$) Then Exit Function
+    Select Case PINFO.Lib
+        Case VID_TYPE_TVD: PL_Platform = PL_PLAT_TANDY
+        Case VID_TYPE_K2: PL_Platform = PL_PLAT_K2
+        Case VID_TYPE_SPV
+            Select Case PINFO.VType
+                Case 86, 88: PL_Platform = PL_PLAT_VGA
+                Case 87: PL_Platform = PL_PLAT_VESA
+                Case 199: PL_Platform = PL_PLAT_AMIGA
+                Case 99 ' JPEG / WebP frames: desktop only
+                Case Else
+                    ' Commander X16: sprite videos, and bitmaps the X16 can show (as the Movie Maker's
+                    ' desktop only rule: 320 or 640 wide, under 8 bits, at most 61440 bytes a frame)
+                    If PINFO.IsSprite Then
+                        PL_Platform = PL_PLAT_X16
+                    ElseIf PINFO.BPP < 8 And (PINFO.FrameW = 320 Or PINFO.FrameW = 640) Then
+                        If CLng(PINFO.FrameW) * PINFO.FrameH * PINFO.BPP \ 8 <= 61440 Then PL_Platform = PL_PLAT_X16
+                    End If
+            End Select
+    End Select
+End Function
+
+Function PL_MiniCap$ (P As Integer)
+    Select Case P
+        Case PL_PLAT_X16: PL_MiniCap = "Write X16 player (.PRG)"
+        Case PL_PLAT_VGA: PL_MiniCap = "Write MS-DOS player (.BAT)"
+        Case PL_PLAT_VESA: PL_MiniCap = "Write VESA player (.BAT)"
+        Case PL_PLAT_TANDY: PL_MiniCap = "Write Tandy player (.BAT)"
+        Case PL_PLAT_K2: PL_MiniCap = "Write K2 player (.pgz)"
+        Case PL_PLAT_AMIGA: PL_MiniCap = "Write Amiga player"
+        Case Else: PL_MiniCap = "Write platform player"
+    End Select
+End Function
+
+' MS-DOS 8.3: 1 to 8 characters, a dot, 0 to 3 characters, no spaces or special signs
+Function PL_IsDos83% (N$)
+    Dim B$, E$, I As Long, C$
+    PL_IsDos83 = _FALSE
+    B$ = GetFileName(N$): E$ = GetFileExt(N$)
+    If Len(B$) < 1 Or Len(B$) > 8 Or Len(E$) > 4 Then Exit Function
+    For I = 1 To Len(B$ + E$)
+        C$ = UCase$(Mid$(B$ + E$, I, 1))
+        If InStr("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'()-@^_`{}~", C$) = 0 Then
+            If Not (C$ = "." And I = Len(B$) + 1) Then Exit Function
+        End If
+    Next
+    PL_IsDos83 = _TRUE
+End Function
+
+' a .BAT next to the video that starts the MS-DOS / Tandy player with it
+Sub PL_WriteBat (Player$, Embed$)
+    Dim D$, F As Long
+    D$ = GetFilePath(VIDEO_FILE$)
+    _WriteFile D$ + Player$, Embed$
+    F = FreeFile
+    Open D$ + UCase$(GetFileName(VIDEO_FILE$)) + ".BAT" For Output As F
+    Print #F, Left$(Player$, Len(Player$) - 4) + " " + UCase$(GetFileName(VIDEO_FILE$) + GetFileExt(VIDEO_FILE$))
+    Print #F, ""
+    Close F
+End Sub
+
 Sub PL_WritePRG
-    If Not VIDEO_OPEN Or Not PV_IS_SPV Then Exit Sub
-    WriteX16Player
-    _MessageBox "X16 player written", GetFileName(VIDEO_FILE$) + ".PRG  (X16 executable player) was written next to the video.", "info"
+    Dim P As Integer, N$, B$, D$, M$, R As Long, T$, I As Long, L As Long
+    P = PL_Platform
+    If P = 0 Then Exit Sub
+    D$ = GetFilePath(VIDEO_FILE$)
+    B$ = GetFileName(VIDEO_FILE$)
+    N$ = B$ + GetFileExt(VIDEO_FILE$)
+    Select Case P
+        Case PL_PLAT_X16
+            WriteX16Player
+            M$ = UCase$(B$) + ".PRG  (Commander X16 player) was written next to the video."
+
+        Case PL_PLAT_VGA, PL_PLAT_VESA, PL_PLAT_TANDY
+            If Not PL_IsDos83(N$) Then
+                _MessageBox "MS-DOS file name", "MS-DOS needs an 8.3 name (8 letters, 3 letter extension):" + Chr$(13) + N$ + Chr$(13) + Chr$(13) + "Rename the video first.", "warning"
+                Exit Sub
+            End If
+            Select Case P
+                Case PL_PLAT_VGA: PL_WriteBat "PLAYSPV.EXE", _Embedded$("dosplayer")
+                    M$ = "PLAYSPV.EXE and " + UCase$(B$) + ".BAT  (MS-DOS VGA player)"
+                Case PL_PLAT_VESA: PL_WriteBat "PLAYVSPV.EXE", _Embedded$("vesaplayer")
+                    M$ = "PLAYVSPV.EXE and " + UCase$(B$) + ".BAT  (MS-DOS VESA player)"
+                Case PL_PLAT_TANDY: PL_WriteBat "TPLAY.EXE", _Embedded$("tandyplayer")
+                    M$ = "TPLAY.EXE and " + UCase$(B$) + ".BAT  (Tandy 1000 player)"
+            End Select
+            M$ = M$ + " were written next to the video."
+
+        Case PL_PLAT_K2
+            ' the WildBits K2 player (SprySloth, MIT) with the movie's name in its K2NAME64 slot
+            If Len(N$) < 5 Or Len(N$) > 52 Or LCase$(GetFileExt(N$)) <> ".vid" Or Left$(N$, 1) = "." Or Left$(N$, 1) = " " Then
+                _MessageBox "K2 file name", "The K2 player opens names of up to 52 characters ending in .vid:" + Chr$(13) + N$, "warning"
+                Exit Sub
+            End If
+            R = _MessageBox("WildBits K2 SD core", "Which SD core does the K2 run?" + Chr$(13) + Chr$(13) + "YES = 25 MHz SD core" + Chr$(13) + "NO = 12.5 MHz SD core", "yesnocancel", "question", 1)
+            If R = 0 Then Exit Sub
+            If R = 1 Then T$ = _Embedded$("k2player") Else T$ = _Embedded$("k2player12")
+            I = InStr(T$, "K2NAME64")
+            If I = 0 Then _MessageBox "K2 player", "The K2 player template has no name slot.", "error": Exit Sub
+            I = I + 8
+            L = CVI(Mid$(T$, I, 2))
+            If L < 1 Or L > 64 Then _MessageBox "K2 player", "The K2 player template's name slot is not the expected one.", "error": Exit Sub
+            Mid$(T$, I, 2) = MKI$(Len(N$))
+            Mid$(T$, I + 2, 65) = N$ + String$(65 - Len(N$), 0)
+            _WriteFile D$ + B$ + ".pgz", T$
+            M$ = B$ + ".pgz  (WildBits K2 player, "
+            If R = 1 Then M$ = M$ + "25 MHz" Else M$ = M$ + "12.5 MHz"
+            M$ = M$ + " SD core) was written next to the video." + Chr$(13) + "Copy both to the SD card root."
+
+        Case PL_PLAT_AMIGA
+            ' AMIPLAY-TEMPLATE with the video's name over its marker; started in a Shell as  MOVIE
+            If Len(N$) > 30 Or InStr(N$, ":") > 0 Then
+                _MessageBox "Amiga file name", "Amiga disks (OFS/FFS) take names of up to 30 characters:" + Chr$(13) + N$ + Chr$(13) + Chr$(13) + "Rename the video first.", "warning"
+                Exit Sub
+            End If
+            T$ = _Embedded$("amiplayer")
+            I = InStr(T$, "@@AMIPLAY:SPVNAME@@")
+            If I = 0 Then _MessageBox "Amiga player", "The Amiga player template has no name marker.", "error": Exit Sub
+            Mid$(T$, I, Len(N$) + 1) = N$ + Chr$(0)
+            _WriteFile D$ + B$, T$
+            M$ = B$ + "  (Amiga player, Kickstart 2.0+) was written next to the video." + Chr$(13) + "In an Amiga Shell type  " + B$ + "  to play it."
+    End Select
+    _MessageBox "Player written", M$, "info"
 End Sub
 
 Sub WriteX16Player ()

@@ -30,7 +30,7 @@ SUB __UI_LoadForm
 
     __UI_NewID = __UI_NewControl(__UI_Type_MenuItem, "mnuWritePrg", 230, 21, 0, 46, __UI_GetID("mnuFile"))
     __UI_RegisterResult = 0
-    SetCaption __UI_NewID, "Write X16 .PRG player (SPV)"
+    SetCaption __UI_NewID, "Write platform player"
     Control(__UI_NewID).HasBorder = False
 
     __UI_NewID = __UI_NewControl(__UI_Type_MenuItem, "mnuRemBM", 230, 21, 0, 67, __UI_GetID("mnuFile"))
