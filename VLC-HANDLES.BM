@@ -42,6 +42,12 @@ $IncludeOnce
 '    VLCERROR$          text of the last VLCOPEN failure
 '    VLCCLOSEALL        close every open video and shut libvlc down
 '    VLCTICK            optional: service every video (loop/limit/end checks)
+'    VLCPREWARM         optional: start libvlc in the background at program start,
+'                       so the first VLCOPEN does not wait for VLC's plugin loading
+'    VLCCACHE ms&       optional: input caching for the next VLCOPENs (0 = VLC's
+'                       default: 300 ms files, 1000 ms streams); less starts sooner
+'    VLCTIMING$         where the last VLCOPEN spent its time (libvlc start-up,
+'                       opening, first frame, parking on frame 0)
 '
 '  Handles are LONG (1 to 8).  Seconds / volume are SINGLE.
 '  Like SPVOPEN, VLCOPEN leaves the video STOPPED on its first frame; call
@@ -77,6 +83,10 @@ Declare Library "qbvlc"
     Sub qbvlc_mute (Byval h As Long, Byval m As Long)
     Sub qbvlc_restart (Byval h As Long)
     Function qbvlc_fps& (Byval h As Long)
+    Sub qbvlc_prewarm ()
+    Function qbvlc_warming& ()
+    Function qbvlc_init_ms& ()
+    Sub qbvlc_set_caching (Byval ms As Long)
 End Declare
 
 Type VLCH_SLOT
@@ -91,11 +101,14 @@ Type VLCH_SLOT
     Volume As Single
     NewFrame As Integer
     LoopT As Double
+    IsURL As Integer
 End Type
 
 Dim Shared VLCX(1 To VLC_MAX_VIDEOS) As VLCH_SLOT
 Dim Shared VLC_BLANK As VLCH_SLOT
 Dim Shared VLC_ERRMSG As String
+Dim Shared VLC_TIMEMSG As String
+Dim Shared VLC_T1 As Double ' first frame seen (VLC_PRIME), for VLCTIMING$
 
 '=============================================================================
 '  PUBLIC API
@@ -111,7 +124,11 @@ Function VLCOPEN& (FileName$)
             Exit Function
         End If
     End If
+    Dim T0 As Double, TW As Double, TOp As Double, WasWarming As Integer
+    T0 = Timer
+    WasWarming = (qbvlc_warming <> 0)
     h = qbvlc_open(FileName$ + Chr$(0), 0, 0)
+    TOp = Timer
     If h = 0 Then
         VLC_ERRMSG = VLC_ERRTEXT$
         Exit Function
@@ -119,11 +136,42 @@ Function VLCOPEN& (FileName$)
     VLCX(h) = VLC_BLANK
     VLCX(h).InUse = _TRUE
     VLCX(h).Volume = 1
+    VLCX(h).IsURL = (InStr(FileName$, "://") > 0)
+    VLC_T1 = TOp
     If Not VLC_PRIME(h) Then
         VLC_CLOSE_INT h
         Exit Function
     End If
+    TW = Timer
+    VLC_TIMEMSG = "libvlc start" + Str$(qbvlc_init_ms) + " ms"
+    If WasWarming Then VLC_TIMEMSG = VLC_TIMEMSG + " (prewarmed)"
+    VLC_TIMEMSG = VLC_TIMEMSG + ", open" + Str$(VLC_MS&(T0, TOp)) + " ms, first frame" + Str$(VLC_MS&(TOp, VLC_T1)) + " ms, park" + Str$(VLC_MS&(VLC_T1, TW)) + " ms, total" + Str$(VLC_MS&(T0, TW)) + " ms"
     VLCOPEN = h
+End Function
+
+' start libvlc in the background (call it early, e.g. before a title screen)
+Sub VLCPREWARM
+    qbvlc_prewarm
+End Sub
+
+' input caching (ms) for the videos opened from now on; 0 = VLC's default
+Sub VLCCACHE (ms As Long)
+    qbvlc_set_caching ms
+End Sub
+
+Function VLCTIMING$
+    VLCTIMING = VLC_TIMEMSG
+End Function
+
+Function VLC_ISURL% (h As Long)
+    VLC_ISURL = VLCX(h).IsURL
+End Function
+
+Function VLC_MS& (A As Double, B As Double)
+    Dim D As Double
+    D = B - A
+    If D < 0 Then D = D + 86400
+    VLC_MS = Int(D * 1000 + .5)
 End Function
 
 Sub VLCPLAY (h As Long)
@@ -362,13 +410,21 @@ Function VLC_PRIME% (h As Long)
         End If
         _Delay 0.005
     Loop
+    VLC_T1 = Timer
     qbvlc_pause h, 1
-    F0 = qbvlc_frames(h)
-    qbvlc_seek h, 0
-    T0 = Timer
-    Do While qbvlc_frames(h) <= F0 And VLC_ELAPSED(T0) < .5
-        _Delay 0.005
-    Loop
+    ' The first frame is normally frame 0 already.  Only when VLC has run on
+    ' past the start (a slow program loop) seek back; a paused seek may deliver
+    ' no new frame at all, and waiting for one cost up to half a second.
+    ' Never for a network stream: there a seek is a new HTTP request (a round
+    ' trip of a second or more), for a few muted milliseconds of video.
+    If qbvlc_time(h) > 40 And Not VLC_ISURL(h) Then
+        F0 = qbvlc_frames(h)
+        qbvlc_seek h, 0
+        T0 = Timer
+        Do While qbvlc_frames(h) <= F0 And VLC_ELAPSED(T0) < .5
+            _Delay 0.005
+        Loop
+    End If
     VLC_PULL h
     If VLCX(h).Img = 0 Then
         VLC_ERRMSG = "No video frame could be decoded"

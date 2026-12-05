@@ -106,6 +106,18 @@ The wrapper hands out its own handle numbers (1 to 24), so an SPV handle and a V
 
 **`VLCOPEN` waits briefly.** It starts VLC, waits for the first frame (normally well under a second; up to 10 seconds for a slow stream), parks on that frame, and returns. This is how it knows the width and height up front.
 
+**A faster first open.** The first `VLCOPEN` also starts libvlc, which loads VLC's plugin list. That normally takes a few hundred ms, but several seconds when VLC's plugin cache (`plugins.dat`) is stale and every plugin has to be scanned again. Three optional helpers:
+
+| Command | What it does |
+|---|---|
+| `VLCPREWARM` | Starts libvlc on a background thread and returns at once. Call it early (before a title screen, at program start); the first `VLCOPEN` then only waits for whatever start-up is left. Harmless to call twice. |
+| `VLCCACHE ms&` | Input caching for the videos opened from now on, in milliseconds. 0 (the default) keeps VLC's own: 300 ms for files, 1000 ms for network streams. Less starts sooner, but a slow disk or network may stutter. |
+| `VLCTIMING$` | Where the last `VLCOPEN` spent its time: `libvlc start ... ms, open ... ms, first frame ... ms, park ... ms, total ... ms`. "(prewarmed)" means the background start was still running when the video was opened. |
+
+`VLCOPEN` parks on the first frame VLC delivers. It only seeks back to 0:00 when a local file has already played on past 40 ms; a network stream never seeks back (that would be a new HTTP request).
+
+**Diagnostic log.** With the environment variable `QBVLC_LOG` set to a file name, every message VLC sends is written to that file with the milliseconds since libvlc started, plus markers for each open and its first video frame. Use it to see where a slow open spends its time (name look-up, TLS, redirects, buffering). Leave the variable unset for normal use.
+
 **Volume.** `VLCVOL` takes 0 to 1 like SPV, and also accepts up to 2 (200%).
 
 **Looping.** `VLCLOOP` seeks back a moment before the end, so there is normally no gap. If VLC reaches the end first, the library restarts it, which can leave a short pause.

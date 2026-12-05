@@ -4,6 +4,7 @@ Sub __UI_BeforeInit
 End Sub
 
 Sub __UI_OnLoad
+    VLCPREWARM ' libvlc starts in the background, so the first standard video opens sooner
     If AppIcon < -1 Then _Icon AppIcon ' again, now that the form window exists
     PL_Startup
 End Sub

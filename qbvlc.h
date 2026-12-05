@@ -2,7 +2,7 @@
   qbvlc.h  -  libvlc 3.x video bridge for QB64-PE   (Windows, Linux and macOS)
 
   * Header-only: QB64-PE compiles it together with your program via
-    DECLARE LIBRARY "qbvlc"  (see qbvlc.bi).  No extra compiler flags.
+    DECLARE LIBRARY "qbvlc"  (see VLC-HANDLES.BM).  No extra compiler flags.
   * libvlc is loaded AT RUNTIME (LoadLibrary / dlopen), so no VLC SDK headers
     or import libraries are needed to build.  Only the VLC 3.x runtime.
   * VLC decodes on its own threads into a memory buffer (RV32 = BGRA, the same
@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -26,6 +27,8 @@
 #else
 #include <dlfcn.h>
 #include <sched.h>
+#include <pthread.h>
+#include <time.h>
 #define QBV_YIELD() sched_yield()
 #endif
 
@@ -53,6 +56,9 @@ typedef void (*qbv_f_set_mute)(void *, int);
 typedef void (*qbv_f_set_cbs)(void *, qbv_lock_cb, qbv_unlock_cb, qbv_display_cb, void *);
 typedef void (*qbv_f_set_fmtcbs)(void *, qbv_setup_cb, qbv_cleanup_cb);
 typedef float (*qbv_f_get_fps)(void *);
+typedef void (*qbv_f_media_addopt)(void *, const char *);
+typedef void (*qbv_log_cb)(void *, int, const void *, const char *, va_list);
+typedef void (*qbv_f_log_set)(void *, qbv_log_cb, void *);
 
 typedef struct {
     int used;
@@ -90,6 +96,14 @@ static struct {
     qbv_f_set_cbs f_v_cbs;
     qbv_f_set_fmtcbs f_v_fmt;
     qbv_f_get_fps f_mp_fps; /* optional: may stay NULL */
+    qbv_f_media_addopt f_media_addopt; /* optional: may stay NULL */
+    qbv_f_log_set f_log_set;           /* optional: may stay NULL */
+    FILE *logf;             /* QBVLC_LOG: VLC's own messages, with times */
+    double log_t0;
+    volatile int initlock;  /* one libvlc start-up at a time (prewarm thread / open) */
+    volatile int warming;   /* the prewarm thread is running                         */
+    int caching_ms;         /* 0 = VLC's default input caching, else per media        */
+    int init_ms;            /* how long libvlc_new took (plugin scan / cache)         */
     qbv_slot slot[QBVLC_MAX + 1];
 } qbvlc_g;
 
@@ -205,15 +219,49 @@ static int qbv_load_syms(void) {
     QBV_LOAD(f_a_mute, "libvlc_audio_set_mute")
     QBV_LOAD(f_v_cbs, "libvlc_video_set_callbacks")
     QBV_LOAD(f_v_fmt, "libvlc_video_set_format_callbacks")
-    { /* optional symbol */
+    { /* optional symbols */
         void *p_ = qbv_sym("libvlc_media_player_get_fps");
         if (p_) memcpy(&qbvlc_g.f_mp_fps, &p_, sizeof(p_));
+        p_ = qbv_sym("libvlc_media_add_option");
+        if (p_) memcpy(&qbvlc_g.f_media_addopt, &p_, sizeof(p_));
+        p_ = qbv_sym("libvlc_log_set");
+        if (p_) memcpy(&qbvlc_g.f_log_set, &p_, sizeof(p_));
     }
     return 1;
 }
 
-/* returns 1 when libvlc is loaded and an instance exists; else sets err */
-static int qbv_init(void) {
+static double qbv_now_ms(void) {
+#ifdef _WIN32
+    return (double)GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1000000.0;
+#endif
+}
+
+/* DIAGNOSTIC: with the environment variable QBVLC_LOG set to a file name, every
+   message VLC sends (all levels) is written there with the milliseconds since
+   libvlc started, from any VLC thread.  Shows where an open spends its time
+   (DNS, TLS, HTTP redirects, demuxer probing, buffering ...). */
+static volatile int qbv_loglock;
+static void qbv_log_cb_fn(void *data, int level, const void *ctx, const char *fmt, va_list args) {
+    static const char *lv[] = {"debug", "?", "notice", "warn", "error"};
+    (void)data; (void)ctx;
+    if (!qbvlc_g.logf) return;
+    qbv_lock(&qbv_loglock);
+    fprintf(qbvlc_g.logf, "%8.0f %-6s ", qbv_now_ms() - qbvlc_g.log_t0,
+            (level >= 0 && level <= 4) ? lv[level] : "?");
+    vfprintf(qbvlc_g.logf, fmt, args);
+    fputc('\n', qbvlc_g.logf);
+    fflush(qbvlc_g.logf);
+    qbv_unlock(&qbv_loglock);
+}
+
+/* the start-up itself; called with initlock held */
+static int qbv_init_locked(void) {
+    void *inst;
+    double t0;
     if (qbvlc_g.inst) return 1;
     if (!qbvlc_g.lib) {
         qbvlc_g.lib = qbv_open_lib();
@@ -221,19 +269,71 @@ static int qbv_init(void) {
         if (!qbv_load_syms()) { qbvlc_g.err = 2; return 0; }
     }
     {
+        /* every option here must exist in VLC 3.0: an unknown one makes libvlc_new
+           fail, and the fallback below then pays for a second plugin scan */
         const char *full[] = {"--quiet", "--no-video-title-show", "--no-osd",
                               "--avcodec-hw=none",
+                              "--no-sub-autodetect-file",      /* no scan of the video's folder for subtitles */
+                              "--no-metadata-network-access",  /* no album art / metadata look-ups on the net  */
+                              "--no-stats",                    /* no input/decoder statistics bookkeeping       */
 #if !defined(_WIN32) && !defined(__APPLE__)
                               "--no-xlib",
 #endif
                               };
         const char *mini[] = {"--quiet"};
-        qbvlc_g.inst = qbvlc_g.f_new((int)(sizeof full / sizeof full[0]), full);
-        if (!qbvlc_g.inst) qbvlc_g.inst = qbvlc_g.f_new(1, mini);
-        if (!qbvlc_g.inst) { qbvlc_g.err = 3; return 0; }
+        const char *lfe = getenv("QBVLC_LOG");
+        t0 = qbv_now_ms();
+        if (lfe && lfe[0]) full[0] = "--verbose=2"; /* diagnostic log: every message, not --quiet */
+        inst = qbvlc_g.f_new((int)(sizeof full / sizeof full[0]), full);
+        if (!inst) inst = qbvlc_g.f_new(1, mini);
+        qbvlc_g.init_ms = (int)(qbv_now_ms() - t0);
+        if (!inst) { qbvlc_g.err = 3; return 0; }
+        {
+            const char *lf = getenv("QBVLC_LOG");
+            if (lf && lf[0] && qbvlc_g.f_log_set && !qbvlc_g.logf) {
+                qbvlc_g.logf = fopen(lf, "w");
+                if (qbvlc_g.logf) {
+                    qbvlc_g.log_t0 = t0;
+                    fprintf(qbvlc_g.logf, "qbvlc log: libvlc_new took %d ms\n", qbvlc_g.init_ms);
+                    qbvlc_g.f_log_set(inst, qbv_log_cb_fn, NULL);
+                }
+            }
+        }
+        qbvlc_g.inst = inst; /* last: other threads test it without the lock */
     }
     return 1;
 }
+
+/* returns 1 when libvlc is loaded and an instance exists; else sets err.
+   Waits while the prewarm thread is starting libvlc. */
+static int qbv_init(void) {
+    int ok;
+    if (qbvlc_g.inst) return 1;
+    qbv_lock(&qbvlc_g.initlock);
+    ok = qbv_init_locked();
+    qbv_unlock(&qbvlc_g.initlock);
+    return ok;
+}
+
+/* ---- prewarm: start libvlc on a thread of its own while the program does
+   other things.  libvlc_new loads the plugin list (plugins.dat), which is the
+   slow part of the first open, by far when VLC's plugin cache is stale and
+   every plugin must be scanned again. */
+#ifdef _WIN32
+static DWORD WINAPI qbv_warm_thread(LPVOID p) {
+    (void)p;
+    qbv_init();
+    qbvlc_g.warming = 0;
+    return 0;
+}
+#else
+static void *qbv_warm_thread(void *p) {
+    (void)p;
+    qbv_init();
+    qbvlc_g.warming = 0;
+    return NULL;
+}
+#endif
 
 /* ---- libvlc video callbacks (run on VLC's threads) ---------------------- */
 static unsigned qbv_cb_setup(void **opaque, char *chroma, unsigned *width, unsigned *height,
@@ -292,6 +392,12 @@ static void qbv_cb_unlock(void *opaque, void *picture, void *const *planes) {
     s->fresh = 1;
     s->frames++;
     qbv_unlock(&s->lock);
+    if (s->frames == 1 && qbvlc_g.logf) {
+        qbv_lock(&qbv_loglock);
+        fprintf(qbvlc_g.logf, "%8.0f ---- first video frame\n", qbv_now_ms() - qbvlc_g.log_t0);
+        fflush(qbvlc_g.logf);
+        qbv_unlock(&qbv_loglock);
+    }
 }
 
 static void qbv_cb_display(void *opaque, void *picture) { (void)opaque; (void)picture; }
@@ -305,6 +411,36 @@ int32_t qbvlc_probe(void) {
     qbvlc_g.err = 0;
     return qbv_init() ? 1 : 0;
 }
+
+/* Start libvlc in the background now (returns at once).  The first qbvlc_open
+   then waits only for whatever start-up is left.  Harmless to call twice. */
+void qbvlc_prewarm(void) {
+    if (qbvlc_g.inst || qbvlc_g.warming) return;
+    qbvlc_g.warming = 1;
+#ifdef _WIN32
+    {
+        HANDLE t = CreateThread(NULL, 0, qbv_warm_thread, NULL, 0, NULL);
+        if (t) CloseHandle(t); else qbvlc_g.warming = 0;
+    }
+#else
+    {
+        pthread_t t;
+        if (pthread_create(&t, NULL, qbv_warm_thread, NULL) == 0) pthread_detach(t);
+        else qbvlc_g.warming = 0;
+    }
+#endif
+}
+
+/* 1 while the prewarm thread is still starting libvlc */
+int32_t qbvlc_warming(void) { return qbvlc_g.warming ? 1 : 0; }
+
+/* milliseconds libvlc_new took (0 = not started yet) */
+int32_t qbvlc_init_ms(void) { return qbvlc_g.init_ms; }
+
+/* Input caching for the videos opened from now on, in ms (0 = VLC's default:
+   300 for files, 1000 for network streams).  Less starts sooner, but a slow
+   network or disk may then stutter. */
+void qbvlc_set_caching(int32_t ms) { qbvlc_g.caching_ms = ms > 0 ? ms : 0; }
 
 /* last error code: 0 none, 1 libvlc not found / wrong bitness, 2 libvlc is not 3.x,
    3 libvlc_new failed, 4 media failed, 5 no free slot, 6 player failed, 7 play failed */
@@ -322,6 +458,12 @@ int32_t qbvlc_open(const void *path_, int32_t req_w, int32_t req_h) {
     qbvlc_g.err = 0;
     if (!path || !path[0]) { qbvlc_g.err = 4; return 0; }
     if (!qbv_init()) return 0;
+    if (qbvlc_g.logf) {
+        qbv_lock(&qbv_loglock);
+        fprintf(qbvlc_g.logf, "%8.0f ---- qbvlc_open %s\n", qbv_now_ms() - qbvlc_g.log_t0, path);
+        fflush(qbvlc_g.logf);
+        qbv_unlock(&qbv_loglock);
+    }
     for (i = 1; i <= QBVLC_MAX; i++)
         if (!qbvlc_g.slot[i].used) { s = &qbvlc_g.slot[i]; break; }
     if (!s) { qbvlc_g.err = 5; return 0; }
@@ -333,6 +475,12 @@ int32_t qbvlc_open(const void *path_, int32_t req_w, int32_t req_h) {
     media = strstr(path, "://") ? qbvlc_g.f_media_loc(qbvlc_g.inst, path)
                                 : qbvlc_g.f_media_path(qbvlc_g.inst, path);
     if (!media) { qbvlc_g.err = 4; return 0; }
+    if (qbvlc_g.caching_ms > 0 && qbvlc_g.f_media_addopt) {
+        char opt[48];
+        snprintf(opt, sizeof opt, strstr(path, "://") ? ":network-caching=%d" : ":file-caching=%d",
+                 (int)qbvlc_g.caching_ms);
+        qbvlc_g.f_media_addopt(media, opt);
+    }
     mp = qbvlc_g.f_mp_new(media);
     qbvlc_g.f_media_release(media);
     if (!mp) { qbvlc_g.err = 6; return 0; }
@@ -369,7 +517,10 @@ void qbvlc_close(int32_t h) {
 void qbvlc_shutdown(void) {
     int32_t i;
     for (i = 1; i <= QBVLC_MAX; i++) qbvlc_close(i);
+    qbv_lock(&qbvlc_g.initlock); /* a prewarm still running finishes first */
     if (qbvlc_g.inst) { qbvlc_g.f_release(qbvlc_g.inst); qbvlc_g.inst = NULL; }
+    if (qbvlc_g.logf) { fclose(qbvlc_g.logf); qbvlc_g.logf = NULL; }
+    qbv_unlock(&qbvlc_g.initlock);
 }
 
 /* If a new frame is ready: returns the address of a BGRA (alpha=255) copy of it
