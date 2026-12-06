@@ -1,7 +1,7 @@
 $IncludeOnce
 '=============================================================================
 '  VID-HANDLES.BM    -    WRAPPER over SPV-HANDLES.BM, TVD-HANDLES.BM,
-'                          K2-HANDLES.BM and VLC-HANDLES.BM
+'                          K2-HANDLES.BM, JGL-HANDLES.BM and VLC-HANDLES.BM
 '
 '  One set of commands for every video.  VIDOPEN looks at the file and picks
 '  the library:
@@ -9,6 +9,7 @@ $IncludeOnce
 '       first 4 bytes = "SPRV"  (or a .SPV name that failed that test)  -> SPV
 '       first 4 bytes = "TVD1"  (or a .TVD name that failed that test)  -> TVD
 '       first 4 bytes = "F256"  (WildBits K2 / F256 .vid)                 -> K2
+'       first 4 bytes = "JUGL"  (MEGA65 Juggle65 .JGL, by Tiwaz)            -> JGL
 '       anything else, or a URL ("://")                                 -> VLC
 '
 '  Every other VID command remembers which library owns the handle and calls
@@ -39,9 +40,10 @@ $IncludeOnce
 '
 '  VIDTYPE%(h&) returns VID_TYPE_SPV (1), VID_TYPE_VLC (2), VID_TYPE_TVD (3)
 '  (Tandy 1000 video, see TVD-HANDLES.BM) or VID_TYPE_K2 (4) (WildBits K2
-'  F256BMV3 .vid, see K2-HANDLES.BM).
+'  F256BMV3 .vid, see K2-HANDLES.BM) or VID_TYPE_JGL (5) (MEGA65 Juggle65
+'  .JGL, see JGL-HANDLES.BM).
 '
-'  TIMER:  only SPV, TVD and K2 videos need ON TIMER.  Start it once in your main program
+'  TIMER:  only SPV, TVD, K2 and JGL videos need ON TIMER.  Start it once in your main program
 '  exactly as before (it does no harm if you only play VLC videos):
 '
 '       T1 = _FREETIMER
@@ -59,12 +61,14 @@ $IncludeOnce
 '$INCLUDE:'SPV-EXTRA.BM'
 '$INCLUDE:'TVD-HANDLES.BM'
 '$INCLUDE:'K2-HANDLES.BM'
+'$INCLUDE:'JGL-HANDLES.BM'
 
 Const VID_TYPE_SPV = 1
 Const VID_TYPE_VLC = 2
 Const VID_TYPE_TVD = 3
 Const VID_TYPE_K2 = 4
-Const VID_MAX_VIDEOS = SPV_MAX_VIDEOS + VLC_MAX_VIDEOS + TVD_MAX_VIDEOS + K2_MAX_VIDEOS
+Const VID_TYPE_JGL = 5
+Const VID_MAX_VIDEOS = SPV_MAX_VIDEOS + VLC_MAX_VIDEOS + TVD_MAX_VIDEOS + K2_MAX_VIDEOS + JGL_MAX_VIDEOS
 Const VID_TICK_SECONDS = SPV_TICK_SECONDS
 
 Type VIDH_SLOT
@@ -141,6 +145,9 @@ Function VIDOPEN& (FileName$)
     ElseIf Lb = VID_TYPE_K2 Then
         Sh = K2OPEN(FileName$)
         If Sh = 0 Then VID_ERRMSG = K2ERROR$
+    ElseIf Lb = VID_TYPE_JGL Then
+        Sh = JGLOPEN(FileName$)
+        If Sh = 0 Then VID_ERRMSG = JGLERROR$
     Else
         Sh = VLCOPEN(FileName$)
         If Sh = 0 Then VID_ERRMSG = VLCERROR$
@@ -159,6 +166,7 @@ Sub VIDPLAY (v As Long)
         Case VID_TYPE_SPV: SPVPLAY VIDX(v).H
         Case VID_TYPE_TVD: TVDPLAY VIDX(v).H
         Case VID_TYPE_K2: K2PLAY VIDX(v).H
+        Case VID_TYPE_JGL: JGLPLAY VIDX(v).H
         Case Else: VLCPLAY VIDX(v).H
     End Select
 End Sub
@@ -169,6 +177,7 @@ Sub VIDLOOP (v As Long)
         Case VID_TYPE_SPV: SPVLOOP VIDX(v).H
         Case VID_TYPE_TVD: TVDLOOP VIDX(v).H
         Case VID_TYPE_K2: K2LOOP VIDX(v).H
+        Case VID_TYPE_JGL: JGLLOOP VIDX(v).H
         Case Else: VLCLOOP VIDX(v).H
     End Select
 End Sub
@@ -179,6 +188,7 @@ Sub VIDPAUSE (v As Long)
         Case VID_TYPE_SPV: SPVPAUSE VIDX(v).H
         Case VID_TYPE_TVD: TVDPAUSE VIDX(v).H
         Case VID_TYPE_K2: K2PAUSE VIDX(v).H
+        Case VID_TYPE_JGL: JGLPAUSE VIDX(v).H
         Case Else: VLCPAUSE VIDX(v).H
     End Select
 End Sub
@@ -189,6 +199,7 @@ Sub VIDSTOP (v As Long)
         Case VID_TYPE_SPV: SPVSTOP VIDX(v).H
         Case VID_TYPE_TVD: TVDSTOP VIDX(v).H
         Case VID_TYPE_K2: K2STOP VIDX(v).H
+        Case VID_TYPE_JGL: JGLSTOP VIDX(v).H
         Case Else: VLCSTOP VIDX(v).H
     End Select
 End Sub
@@ -199,6 +210,7 @@ Sub VIDSETPOS (v As Long, Secs As Single)
         Case VID_TYPE_SPV: SPVSETPOS VIDX(v).H, Secs
         Case VID_TYPE_TVD: TVDSETPOS VIDX(v).H, Secs
         Case VID_TYPE_K2: K2SETPOS VIDX(v).H, Secs
+        Case VID_TYPE_JGL: JGLSETPOS VIDX(v).H, Secs
         Case Else: VLCSETPOS VIDX(v).H, Secs
     End Select
 End Sub
@@ -209,6 +221,7 @@ Sub VIDVOL (v As Long, Vol As Single)
         Case VID_TYPE_SPV: SPVVOL VIDX(v).H, Vol
         Case VID_TYPE_TVD: TVDVOL VIDX(v).H, Vol
         Case VID_TYPE_K2: K2VOL VIDX(v).H, Vol
+        Case VID_TYPE_JGL: JGLVOL VIDX(v).H, Vol
         Case Else: VLCVOL VIDX(v).H, Vol
     End Select
 End Sub
@@ -219,6 +232,7 @@ Sub VIDLIMIT (v As Long, Secs As Single)
         Case VID_TYPE_SPV: SPVLIMIT VIDX(v).H, Secs
         Case VID_TYPE_TVD: TVDLIMIT VIDX(v).H, Secs
         Case VID_TYPE_K2: K2LIMIT VIDX(v).H, Secs
+        Case VID_TYPE_JGL: JGLLIMIT VIDX(v).H, Secs
         Case Else: VLCLIMIT VIDX(v).H, Secs
     End Select
 End Sub
@@ -229,6 +243,7 @@ Sub VIDCLOSE (v As Long)
         Case VID_TYPE_SPV: SPVCLOSE VIDX(v).H
         Case VID_TYPE_TVD: TVDCLOSE VIDX(v).H
         Case VID_TYPE_K2: K2CLOSE VIDX(v).H
+        Case VID_TYPE_JGL: JGLCLOSE VIDX(v).H
         Case Else: VLCCLOSE VIDX(v).H
     End Select
     VIDX(v).InUse = _FALSE
@@ -241,6 +256,7 @@ Sub VIDCLOSEALL
     SPVCLOSEALL
     TVDCLOSEALL
     K2CLOSEALL
+    JGLCLOSEALL
     VLCCLOSEALL
     For I = 1 To VID_MAX_VIDEOS
         VIDX(I).InUse = _FALSE
@@ -256,6 +272,7 @@ Function VIDPLAYING% (v As Long)
         Case VID_TYPE_SPV: VIDPLAYING = SPVPLAYING(VIDX(v).H)
         Case VID_TYPE_TVD: VIDPLAYING = TVDPLAYING(VIDX(v).H)
         Case VID_TYPE_K2: VIDPLAYING = K2PLAYING(VIDX(v).H)
+        Case VID_TYPE_JGL: VIDPLAYING = JGLPLAYING(VIDX(v).H)
         Case Else: VIDPLAYING = VLCPLAYING(VIDX(v).H)
     End Select
 End Function
@@ -267,6 +284,7 @@ Function VIDPAUSED% (v As Long)
         Case VID_TYPE_SPV: VIDPAUSED = SPVPAUSED(VIDX(v).H)
         Case VID_TYPE_TVD: VIDPAUSED = TVDPAUSED(VIDX(v).H)
         Case VID_TYPE_K2: VIDPAUSED = K2PAUSED(VIDX(v).H)
+        Case VID_TYPE_JGL: VIDPAUSED = JGLPAUSED(VIDX(v).H)
         Case Else: VIDPAUSED = VLCPAUSED(VIDX(v).H)
     End Select
 End Function
@@ -278,6 +296,7 @@ Function VIDLEN# (v As Long)
         Case VID_TYPE_SPV: VIDLEN = SPVLEN(VIDX(v).H)
         Case VID_TYPE_TVD: VIDLEN = TVDLEN(VIDX(v).H)
         Case VID_TYPE_K2: VIDLEN = K2LEN(VIDX(v).H)
+        Case VID_TYPE_JGL: VIDLEN = JGLLEN(VIDX(v).H)
         Case Else: VIDLEN = VLCLEN(VIDX(v).H)
     End Select
 End Function
@@ -289,6 +308,7 @@ Function VIDGETPOS# (v As Long)
         Case VID_TYPE_SPV: VIDGETPOS = SPVGETPOS(VIDX(v).H)
         Case VID_TYPE_TVD: VIDGETPOS = TVDGETPOS(VIDX(v).H)
         Case VID_TYPE_K2: VIDGETPOS = K2GETPOS(VIDX(v).H)
+        Case VID_TYPE_JGL: VIDGETPOS = JGLGETPOS(VIDX(v).H)
         Case Else: VIDGETPOS = VLCGETPOS(VIDX(v).H)
     End Select
 End Function
@@ -300,6 +320,7 @@ Function VIDIMAGE& (v As Long)
         Case VID_TYPE_SPV: VIDIMAGE = SPVIMAGE(VIDX(v).H)
         Case VID_TYPE_TVD: VIDIMAGE = TVDIMAGE(VIDX(v).H)
         Case VID_TYPE_K2: VIDIMAGE = K2IMAGE(VIDX(v).H)
+        Case VID_TYPE_JGL: VIDIMAGE = JGLIMAGE(VIDX(v).H)
         Case Else: VIDIMAGE = VLCIMAGE(VIDX(v).H)
     End Select
 End Function
@@ -311,6 +332,7 @@ Function VIDNEWFRAME% (v As Long)
         Case VID_TYPE_SPV: VIDNEWFRAME = SPVNEWFRAME(VIDX(v).H)
         Case VID_TYPE_TVD: VIDNEWFRAME = TVDNEWFRAME(VIDX(v).H)
         Case VID_TYPE_K2: VIDNEWFRAME = K2NEWFRAME(VIDX(v).H)
+        Case VID_TYPE_JGL: VIDNEWFRAME = JGLNEWFRAME(VIDX(v).H)
         Case Else: VIDNEWFRAME = VLCNEWFRAME(VIDX(v).H)
     End Select
 End Function
@@ -322,6 +344,7 @@ Function VIDWIDTH& (v As Long)
         Case VID_TYPE_SPV: VIDWIDTH = SPVWIDTH(VIDX(v).H)
         Case VID_TYPE_TVD: VIDWIDTH = TVDWIDTH(VIDX(v).H)
         Case VID_TYPE_K2: VIDWIDTH = K2WIDTH(VIDX(v).H)
+        Case VID_TYPE_JGL: VIDWIDTH = JGLWIDTH(VIDX(v).H)
         Case Else: VIDWIDTH = VLCWIDTH(VIDX(v).H)
     End Select
 End Function
@@ -333,6 +356,7 @@ Function VIDHEIGHT& (v As Long)
         Case VID_TYPE_SPV: VIDHEIGHT = SPVHEIGHT(VIDX(v).H)
         Case VID_TYPE_TVD: VIDHEIGHT = TVDHEIGHT(VIDX(v).H)
         Case VID_TYPE_K2: VIDHEIGHT = K2HEIGHT(VIDX(v).H)
+        Case VID_TYPE_JGL: VIDHEIGHT = JGLHEIGHT(VIDX(v).H)
         Case Else: VIDHEIGHT = VLCHEIGHT(VIDX(v).H)
     End Select
 End Function
@@ -344,6 +368,7 @@ Function VIDFPS# (v As Long)
         Case VID_TYPE_SPV: VIDFPS = SPVFPS(VIDX(v).H)
         Case VID_TYPE_TVD: VIDFPS = TVDFPS(VIDX(v).H)
         Case VID_TYPE_K2: VIDFPS = K2FPS(VIDX(v).H)
+        Case VID_TYPE_JGL: VIDFPS = JGLFPS(VIDX(v).H)
         Case Else: VIDFPS = VLCFPS(VIDX(v).H)
     End Select
 End Function
@@ -355,6 +380,7 @@ Function VIDFRAMES& (v As Long)
         Case VID_TYPE_SPV: VIDFRAMES = SPVFRAMES(VIDX(v).H)
         Case VID_TYPE_TVD: VIDFRAMES = TVDFRAMES(VIDX(v).H)
         Case VID_TYPE_K2: VIDFRAMES = K2FRAMES(VIDX(v).H)
+        Case VID_TYPE_JGL: VIDFRAMES = JGLFRAMES(VIDX(v).H)
         Case Else: VIDFRAMES = VLCFRAMES(VIDX(v).H)
     End Select
 End Function
@@ -366,6 +392,7 @@ Function VIDFRAME& (v As Long)
         Case VID_TYPE_SPV: VIDFRAME = SPVFRAME(VIDX(v).H)
         Case VID_TYPE_TVD: VIDFRAME = TVDFRAME(VIDX(v).H)
         Case VID_TYPE_K2: VIDFRAME = K2FRAME(VIDX(v).H)
+        Case VID_TYPE_JGL: VIDFRAME = JGLFRAME(VIDX(v).H)
         Case Else: VIDFRAME = VLCFRAME(VIDX(v).H)
     End Select
 End Function
@@ -387,6 +414,7 @@ Function VIDHINT$ (v As Long)
         Case VID_TYPE_SPV: VIDHINT = SPVHINT(VIDX(v).H)
         Case VID_TYPE_TVD: VIDHINT = TVDHINT(VIDX(v).H)
         Case VID_TYPE_K2: VIDHINT = K2HINT(VIDX(v).H)
+        Case VID_TYPE_JGL: VIDHINT = JGLHINT(VIDX(v).H)
         Case Else: VIDHINT = VLCHINT(VIDX(v).H)
     End Select
 End Function
@@ -398,6 +426,7 @@ Function VIDASPECT# (v As Long)
         Case VID_TYPE_SPV: VIDASPECT = SPVASPECT(VIDX(v).H)
         Case VID_TYPE_TVD: VIDASPECT = TVDASPECT(VIDX(v).H)
         Case VID_TYPE_K2: VIDASPECT = K2ASPECT(VIDX(v).H)
+        Case VID_TYPE_JGL: VIDASPECT = JGLASPECT(VIDX(v).H)
         Case Else: VIDASPECT = VLCASPECT(VIDX(v).H)
     End Select
 End Function
@@ -409,6 +438,7 @@ Function VIDCROPX& (v As Long)
         Case VID_TYPE_SPV: VIDCROPX = SPVCROPX(VIDX(v).H)
         Case VID_TYPE_TVD: VIDCROPX = TVDCROPX(VIDX(v).H)
         Case VID_TYPE_K2: VIDCROPX = K2CROPX(VIDX(v).H)
+        Case VID_TYPE_JGL: VIDCROPX = JGLCROPX(VIDX(v).H)
         Case Else: VIDCROPX = VLCCROPX(VIDX(v).H)
     End Select
 End Function
@@ -420,6 +450,7 @@ Function VIDCROPW& (v As Long)
         Case VID_TYPE_SPV: VIDCROPW = SPVCROPW(VIDX(v).H)
         Case VID_TYPE_TVD: VIDCROPW = TVDCROPW(VIDX(v).H)
         Case VID_TYPE_K2: VIDCROPW = K2CROPW(VIDX(v).H)
+        Case VID_TYPE_JGL: VIDCROPW = JGLCROPW(VIDX(v).H)
         Case Else: VIDCROPW = VLCCROPW(VIDX(v).H)
     End Select
 End Function
@@ -451,7 +482,7 @@ Sub VIDPUT (v As Long, X1 As Long, Y1 As Long, X2 As Long, Y2 As Long)
     DX = X1 + (BW - DW) \ 2
     DY = Y1 + (BH - DH) \ 2
 
-    ' crisp pixels for SPV bitmap, TVD and K2 videos, smooth scaling for photographic video
+    ' crisp pixels for SPV bitmap, TVD, K2 and JGL videos, smooth scaling for photographic video
     Smooth = (VIDX(v).Lib = VID_TYPE_VLC)
     If VIDX(v).Lib = VID_TYPE_SPV Then Smooth = SPVX(VIDX(v).H).IsMJPG
 
@@ -542,6 +573,24 @@ Sub VIDGETINFO (v As Long, Inf As VIDINFO)
         Inf.SampleRate = K2MP3RATE(s)
         Inf.AudioFileSize = K2X(s).MP3Bytes
         Inf.Kbps = K2KBPS(s)
+    ElseIf VIDX(v).Lib = VID_TYPE_JGL Then
+        Inf.VType = JGLVERSION(s)
+        Inf.NumFrames = JGLFRAMES(s)
+        Inf.FrameW = 320
+        Inf.FrameH = 200
+        Inf.BPP = 8
+        Inf.FPSByte = JGLX(s).FpsNum
+        Inf.FPSEncoded = JGLFPS(s)
+        Inf.FPSTrue = JGLFPS(s)
+        Inf.Length = JGLLEN(s)
+        Inf.PalBits = 24
+        Inf.FrameBufSize = 64000
+        Inf.PalBufSize = 768
+        If JGLX(s).HasAudio Then
+            Inf.Channels = JGLX(s).Ch
+            Inf.SampleRate = JGLX(s).Rate
+            Inf.Is16 = (JGLX(s).Bits <> 8)
+        End If
     Else
         Inf.FrameW = VLCWIDTH(s)
         Inf.FrameH = VLCHEIGHT(s)
@@ -565,11 +614,12 @@ Function VIDNOMFPS# (v As Long)
     If VIDX(v).Lib = VID_TYPE_SPV Then VIDNOMFPS = SPVNOMFPS(VIDX(v).H)
 End Function
 
-' ON TIMER handler.  Drives SPV, TVD and K2 playback; VLC videos do not need it.
+' ON TIMER handler.  Drives SPV, TVD, K2 and JGL playback; VLC videos do not need it.
 Sub VIDTICK
     SPVTICK
     TVDTICK
     K2TICK
+    JGLTICK
 End Sub
 
 '=============================================================================
@@ -604,6 +654,7 @@ Function VID_DETECT% (FileName$)
         If Id = "SPRV" Then VID_DETECT = VID_TYPE_SPV
         If Id = "TVD1" Then VID_DETECT = VID_TYPE_TVD
         If Id = "F256" Then VID_DETECT = VID_TYPE_K2
+        If Id = "JUGL" Then VID_DETECT = VID_TYPE_JGL
     End If
     Close Fn
     ' a .SPV / .TVD file with a bad header goes to its library so you get its

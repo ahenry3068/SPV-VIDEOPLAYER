@@ -2,7 +2,8 @@
 $Let CHECK_ERRORS = FALSE
 '---------------------------------------------------------------------------------
 ' X16 Movie Player  -  InForm edition
-' Plays X16 SPV videos, Tandy 1000 TVD videos, WildBits K2 .vid videos (and standard videos through VLC 3.x).
+' Plays X16 SPV videos, Tandy 1000 TVD videos, WildBits K2 .vid videos, MEGA65 Juggle65 .JGL videos
+' (and standard videos through VLC 3.x).
 ' Same name and command line as the original player:
 '     PLAYMOVIES-VID [-PLAY] file [file ...]
 '---------------------------------------------------------------------------------
@@ -17,6 +18,9 @@ $Embed:'./TPLAY.EXE','tandyplayer'
 $Embed:'./K2PLAY-TEMPLATE.PGZ','k2player'
 $Embed:'./K2PLAY-TEMPLATE-12.PGZ','k2player12'
 $Embed:'./AMIPLAY-TEMPLATE','amiplayer'
+' the MEGA65 Juggle65 players (Tiwaz, MIT, see LICENSE-JUGGLE65.txt): Lossless and Cinema
+$Embed:'./JUGGLE65-PLAYER.PRG','m65player'
+$Embed:'./JUGGLE65-PLAYERCB.PRG','m65playercb'
 $Embed:'./InForm/resources/NotoMono-Regular.ttf','monofont'
 $Embed:'./video-cam.ico','camicon'
 

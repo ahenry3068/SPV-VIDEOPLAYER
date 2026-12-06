@@ -174,12 +174,16 @@ Sub PL_About
     M$ = "X16 Movie Player  (PLAYMOVIES-VID)" + NL$
     M$ = M$ + "Version " + PL_VERSION$ + NL$ + NL$
     M$ = M$ + "Plays the videos the X16 Movie Maker makes:" + NL$
-    M$ = M$ + "SPV (Commander X16, MS-DOS, Amiga, desktop), Tandy 1000 TVD" + NL$
-    M$ = M$ + "and WildBits K2 .vid, and ordinary video files through VLC." + NL$ + NL$
+    M$ = M$ + "SPV (Commander X16, MS-DOS, Amiga, desktop), Tandy 1000 TVD," + NL$
+    M$ = M$ + "WildBits K2 .vid and MEGA65 Juggle65 .JGL, and ordinary video" + NL$
+    M$ = M$ + "files through VLC." + NL$ + NL$
     M$ = M$ + "AUTHOR: Anthony W. Henry" + NL$
     M$ = M$ + "        (c) 2026" + NL$ + NL$
     M$ = M$ + "Distributed under the MIT no attribution license" + NL$
-    M$ = M$ + "https://opensource.org/license/mit-0"
+    M$ = M$ + "https://opensource.org/license/mit-0" + NL$ + NL$
+    M$ = M$ + "The WildBits K2 player is by SprySloth (MIT)." + NL$
+    M$ = M$ + "The MEGA65 Juggle65 format and player are by Tiwaz (MIT)," + NL$
+    M$ = M$ + "github.com/TiwazM/Juggle65"
     _MessageBox "About X16 Movie Player", M$, "info"
 End Sub
 
@@ -507,6 +511,25 @@ Sub PL_BuildInfo
         PL_Row "Audio", T$
         If PINFO.SampleRate > 0 Then PL_Row "Sample rate", PL_Commas(PINFO.SampleRate) + " Hz"
         PL_Row "MP3 bytes", PL_Commas(PINFO.AudioFileSize)
+        If STD_FILE_SIZE > 0 Then PL_Row "File size", PL_Commas(STD_FILE_SIZE) + " bytes"
+    ElseIf PINFO.Lib = VID_TYPE_JGL Then
+        PL_Row "Type", "JGL   MEGA65 Juggle65 video, format " + _Trim$(Str$(PINFO.VType)) + "  (" + JGLCODEC$(VIDX(PV).H) + ")"
+        If JGLTITLE$(VIDX(PV).H) <> "" Then PL_Row "Title", JGLTITLE$(VIDX(PV).H)
+        PL_Row "Play length", PL_TimeStr(PINFO.Length)
+        If USE_BOOKMARK Then
+            PL_Row "Bookmark", PL_TimeStr(BOOKMARK_SECS)
+            PL_Row "Remaining", PL_TimeStr(PINFO.Length - BOOKMARK_SECS)
+        End If
+        PL_Blank
+        T$ = Left$(_Trim$(Str$(PINFO.FPSTrue)), 6)
+        If JGLPAL(VIDX(PV).H) Then T$ = T$ + "  (PAL)" Else T$ = T$ + "  (NTSC)"
+        PL_Row "FPS", T$
+        PL_Row "Frames", PL_Commas(PINFO.NumFrames)
+        PL_Blank
+        PL_Row "Frame resolution", "320 x 200, 256 colours (a palette per scene)"
+        PL_Row "Aspect ratio", "16:10"
+        PL_Blank
+        PL_Row "Audio", JGLSOUND$(VIDX(PV).H)
         If STD_FILE_SIZE > 0 Then PL_Row "File size", PL_Commas(STD_FILE_SIZE) + " bytes"
     Else
         T$ = UCase$(Mid$(GetFileExt(VIDEO_FILE$), 2))
@@ -934,7 +957,7 @@ End Sub
 
 Sub PL_OpenDialog
     Dim F$, Filt$
-    Filt$ = "*.SPV|*.spv|*.TVD|*.tvd|*.VID|*.vid|*.MP4|*.mp4|*.MKV|*.mkv|*.AVI|*.avi|*.MOV|*.mov|*.WEBM|*.webm|*.M4V|*.m4v|*.WMV|*.wmv|*.MPG|*.mpg|*.MPEG|*.mpeg|*.FLV|*.flv|*.TS|*.ts|*.M2TS|*.m2ts|*.OGV|*.ogv|*.3GP|*.3gp"
+    Filt$ = "*.SPV|*.spv|*.TVD|*.tvd|*.VID|*.vid|*.JGL|*.jgl|*.MP4|*.mp4|*.MKV|*.mkv|*.AVI|*.avi|*.MOV|*.mov|*.WEBM|*.webm|*.M4V|*.m4v|*.WMV|*.wmv|*.MPG|*.mpg|*.MPEG|*.mpeg|*.FLV|*.flv|*.TS|*.ts|*.M2TS|*.m2ts|*.OGV|*.ogv|*.3GP|*.3gp"
     F$ = _OpenFileDialog$("Movie Player - Select Video File(s) to Play", "", Filt$, "Video Files", -1)
     If F$ = "" Then Exit Sub
     If PL_FS Then PL_ToggleFS
@@ -1244,7 +1267,7 @@ End Sub
 '  File > Write platform player: the stand-alone player of the open video's own
 '  platform, written next to the video (as the Movie Maker does after a conversion)
 ' ---------------------------------------------------------------------------------
-Const PL_PLAT_X16 = 1, PL_PLAT_VGA = 2, PL_PLAT_VESA = 3, PL_PLAT_TANDY = 4, PL_PLAT_K2 = 5, PL_PLAT_AMIGA = 6
+Const PL_PLAT_X16 = 1, PL_PLAT_VGA = 2, PL_PLAT_VESA = 3, PL_PLAT_TANDY = 4, PL_PLAT_K2 = 5, PL_PLAT_AMIGA = 6, PL_PLAT_M65 = 7
 
 ' the platform of the open video, 0 = none (desktop only, VLC, an address)
 Function PL_Platform% ()
@@ -1254,6 +1277,7 @@ Function PL_Platform% ()
     Select Case PINFO.Lib
         Case VID_TYPE_TVD: PL_Platform = PL_PLAT_TANDY
         Case VID_TYPE_K2: PL_Platform = PL_PLAT_K2
+        Case VID_TYPE_JGL: PL_Platform = PL_PLAT_M65
         Case VID_TYPE_SPV
             Select Case PINFO.VType
                 Case 86, 88: PL_Platform = PL_PLAT_VGA
@@ -1280,6 +1304,7 @@ Function PL_MiniCap$ (P As Integer)
         Case PL_PLAT_TANDY: PL_MiniCap = "Write Tandy player (.BAT)"
         Case PL_PLAT_K2: PL_MiniCap = "Write K2 player (.pgz)"
         Case PL_PLAT_AMIGA: PL_MiniCap = "Write Amiga player"
+        Case PL_PLAT_M65: PL_MiniCap = "Write MEGA65 player (.PRG)"
         Case Else: PL_MiniCap = "Write platform player"
     End Select
 End Function
@@ -1371,6 +1396,25 @@ Sub PL_WritePRG
             Mid$(T$, I, Len(N$) + 1) = N$ + Chr$(0)
             _WriteFile D$ + B$, T$
             M$ = B$ + "  (Amiga player, Kickstart 2.0+) was written next to the video." + Chr$(13) + "In an Amiga Shell type  " + B$ + "  to play it."
+
+        Case PL_PLAT_M65
+            ' Tiwaz's Juggle65 player (MIT; Lossless or Cinema) with the movie's name in its 64 byte
+            ' name field, as juggle65 itself writes it (rust/jgl/src/player.rs)
+            T$ = UCase$(N$)
+            For I = 1 To Len(T$)
+                L = Asc(T$, I)
+                If L < 32 Or L > 126 Or L = 47 Or L = 92 Then T$ = "": Exit For
+            Next
+            If T$ = "" Or Len(T$) > 62 Then
+                _MessageBox "MEGA65 file name", "The Juggle65 player opens plain ASCII names of up to 62 characters:" + Chr$(13) + N$ + Chr$(13) + Chr$(13) + "Rename the video first.", "warning"
+                Exit Sub
+            End If
+            If JGLCODEC$(VIDX(PV).H) = "Cinema" Then M$ = _Embedded$("m65playercb") Else M$ = _Embedded$("m65player")
+            I = InStr(M$, "VIDEO.JGL")
+            If I = 0 Then _MessageBox "MEGA65 player", "The Juggle65 player has no name field.", "error": Exit Sub
+            Mid$(M$, I, 64) = T$ + String$(64 - Len(T$), 0)
+            _WriteFile D$ + UCase$(B$) + ".PRG", M$
+            M$ = UCase$(B$) + ".PRG  (MEGA65 Juggle65 player, " + JGLCODEC$(VIDX(PV).H) + ") was written next to the video." + Chr$(13) + "Copy both to the SD card; Juggle65's JUGGLE65.D81 menu disk plays it too."
     End Select
     _MessageBox "Player written", M$, "info"
 End Sub

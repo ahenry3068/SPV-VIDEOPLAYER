@@ -1,0 +1,1061 @@
+$IncludeOnce
+'=============================================================================
+'  JGL-HANDLES.BM    -    MEGA65 Juggle65 (.JGL) video playback for QB64-PE
+'
+'  Plays the .JGL streams of Tiwaz's Juggle65 (https://github.com/TiwazM/Juggle65,
+'  MIT licence): 320 x 200 pictures with 256 colours and a palette per scene,
+'  coded Lossless (format version 1/2) or with the Cinema codebook codec
+'  (version 3), and PCM (8 or 16 bit) or 5 bit block ADPCM sound, mono or
+'  stereo.  The decoding follows Juggle65's reference decoder (rust/jgl/src:
+'  format.rs, refdec.rs, cbook.rs, adpcm.rs).  SID tunes in a stream are not
+'  played.  Same calling convention as SPV-HANDLES.BM:
+'
+'  h& = JGLOPEN(file$)      JGLPLAY h&        JGLLOOP h&       JGLPAUSE h&
+'  JGLSTOP h&               JGLPLAYING(h&)    JGLPAUSED(h&)    JGLLEN#(h&)
+'  JGLGETPOS#(h&)           JGLSETPOS h&, s!  JGLVOL h&, v!    JGLLIMIT h&, s!
+'  JGLCLOSE h&              JGLCLOSEALL
+'  JGLIMAGE&(h&)  JGLNEWFRAME%(h&)  JGLWIDTH&  JGLHEIGHT&  JGLFPS#
+'  JGLFRAMES&  JGLFRAME&    JGLERROR$         JGLTICK
+'  JGLHINT$  JGLASPECT#  JGLCROPX&  JGLCROPW&     (same meaning as the SPV ones)
+'  JGLCODEC$(h&)  "Lossless" or "Cinema"     JGLTITLE$(h&)  the stream's title
+'  JGLVERSION%(h&) format version            JGLSOUND$(h&)  e.g. "22018 Hz 16 bit mono"
+'  JGLRATE&(h&)   sound samples a second     JGLPAL%(h&)    -1 PAL, 0 NTSC / either
+'  JGLSID%(h&)    -1 when the stream carries a SID tune (not played here)
+'
+'  Driven by a timer exactly like SPV: call JGLTICK from ON TIMER (VIDTICK in
+'  VID-HANDLES.BM already does).  Self contained: it does not use SPV-HANDLES.
+'
+'  FILE LAYOUT (little endian; see Juggle65's DESIGN.md)
+'    Sector 0 (512 bytes) is the header: "JUGL", version, flags, fps num/den,
+'    frames, audio rate, ..., stream length at 23, title at 43 (24 bytes),
+'    codec at 75.  The chunk stream starts at byte 512: a type byte, a 2 byte
+'    body length and the body.  VIDEO (1) / UNITS (7) chunks draw into the
+'    back buffer, FRAME (4) ends a frame, PALETTE (3) holds 768 palette
+'    register bytes, CBOOK (6) updates a codebook, AUDIO (2) holds sound,
+'    END ($FF) ends the stream.  Frame buffers are 8 x 8 tiles column-major:
+'    pixel (x, y) is byte (x \ 8) * 1600 + y * 8 + (x AND 7).
+'
+'  Sound is the clock (as TVD): frame n starts at sample n * rate * den / num of
+'  the sound track.  The picture is decoded in order; a saved decoder state
+'  every JGL_SNAPEVERY frames makes seeking quick.
+'=============================================================================
+
+Const JGL_MAX_VIDEOS = 8
+Const JGL_STOPPED = 0
+Const JGL_PLAYING = 1
+Const JGL_PAUSED = 2
+Const JGL_SECTOR = 512
+Const JGL_FB = 64000
+Const JGL_SNAPMAX = 255
+Const JGL_CACHE = 65536
+
+Type JGLH_SLOT
+    InUse As Integer
+    Fn As Integer
+    State As Integer
+    Looping As Integer
+    Finished As Integer
+    NewFrame As Integer
+    Broken As Integer
+    Version As Integer
+    Flags As Integer
+    Codec As Integer
+    FpsNum As Long
+    FpsDen As Long
+    NumFrames As Long
+    Rate As Long ' sound samples a second (the clock: 22050 when there is no sound)
+    HasAudio As Integer
+    Ch As Integer
+    Bits As Integer ' 8, 16, or 5 (ADPCM)
+    StreamEnd As _Integer64
+    FileSize As _Integer64
+    TrueFPS As Double
+    TickSec As Double
+    ' picture decoder
+    VPos As _Integer64
+    FrameNext As Long ' frames decoded so far (the next one's number)
+    Cur As Long
+    HavePal As Integer
+    PalDirty As Integer
+    SnapEvery As Long
+    ' sound decoder (its own cursor, ahead of the picture)
+    APos As _Integer64
+    AudN As _Integer64 ' samples a channel decoded so far
+    AudCap As _Integer64
+    AEnded As Integer
+    S1L As Long
+    S2L As Long
+    S1R As Long
+    S2R As Long
+    ' playback
+    FrameIdx As Long ' frame on screen
+    NextIdx As Long
+    OutDone As _Integer64
+    BaseIdx As Long
+    Img As Long
+    SndH As Long
+    Volume As Single
+    LimitSec As Double
+End Type
+
+Dim Shared JGLX(1 To JGL_MAX_VIDEOS) As JGLH_SLOT
+Dim Shared JGL_BLANK As JGLH_SLOT
+Dim Shared JGL_LOCK As Integer
+Dim Shared JGL_OUT_RATE As Long
+Dim Shared JGL_LEAD_FRAMES As Single
+Dim Shared JGL_ERRMSG As String
+Dim Shared JGL_TITLE(1 To JGL_MAX_VIDEOS) As String
+' decoder state: the two frame buffers, palette registers, codebooks D and S
+Dim Shared JGL_BUF(1 To JGL_MAX_VIDEOS, 0 To 1) As String
+Dim Shared JGL_PALR(1 To JGL_MAX_VIDEOS) As String
+Dim Shared JGL_BD(1 To JGL_MAX_VIDEOS) As String
+Dim Shared JGL_BS(1 To JGL_MAX_VIDEOS) As String
+Dim Shared JGL_LUT(1 To JGL_MAX_VIDEOS, 0 To 255) As _Unsigned Long
+' saved states for seeking (index i = before frame i * SnapEvery)
+Dim Shared JGL_SNPOS(1 To JGL_MAX_VIDEOS, 0 To JGL_SNAPMAX) As _Integer64
+Dim Shared JGL_SNB0(1 To JGL_MAX_VIDEOS, 0 To JGL_SNAPMAX) As String
+Dim Shared JGL_SNB1(1 To JGL_MAX_VIDEOS, 0 To JGL_SNAPMAX) As String
+Dim Shared JGL_SNPAL(1 To JGL_MAX_VIDEOS, 0 To JGL_SNAPMAX) As String
+Dim Shared JGL_SNBD(1 To JGL_MAX_VIDEOS, 0 To JGL_SNAPMAX) As String
+Dim Shared JGL_SNBS(1 To JGL_MAX_VIDEOS, 0 To JGL_SNAPMAX) As String
+Dim Shared JGL_SNHP(1 To JGL_MAX_VIDEOS, 0 To JGL_SNAPMAX) As Integer
+' the decoded sound: 16 bit samples, interleaved
+Dim Shared JGL_AUD(1 To JGL_MAX_VIDEOS) As String
+' read caches: 0 = picture cursor, 1 = sound cursor
+Dim Shared JGL_RB(1 To JGL_MAX_VIDEOS, 0 To 1) As String
+Dim Shared JGL_RBPOS(1 To JGL_MAX_VIDEOS, 0 To 1) As _Integer64
+Dim Shared JGL_QUAD(0 To 3) As Long, JGL_PIXO(0 To 3) As Long
+Dim Shared JGL_PIX(0 To JGL_FB - 1) As _Unsigned Long
+ReDim Shared JGL_PCM(0 To 2) As Single
+
+JGL_OUT_RATE = _SndRate
+JGL_LEAD_FRAMES = 1.25
+JGL_QUAD(0) = 0: JGL_QUAD(1) = 2: JGL_QUAD(2) = 16: JGL_QUAD(3) = 18
+JGL_PIXO(0) = 0: JGL_PIXO(1) = 1: JGL_PIXO(2) = 8: JGL_PIXO(3) = 9
+
+'=============================================================================
+'  PUBLIC API
+'=============================================================================
+
+Function JGLOPEN& (FileName$)
+    JGL_LOCK = JGL_LOCK + 1
+    JGLOPEN = JGL_OPEN_INT(FileName$)
+    JGL_LOCK = JGL_LOCK - 1
+End Function
+
+Sub JGLPLAY (h As Long)
+    If Not JGL_VALID(h) Then Exit Sub
+    JGL_LOCK = JGL_LOCK + 1
+    JGL_PLAY_INT h, 0
+    JGL_LOCK = JGL_LOCK - 1
+End Sub
+
+Sub JGLLOOP (h As Long)
+    If Not JGL_VALID(h) Then Exit Sub
+    JGL_LOCK = JGL_LOCK + 1
+    JGL_PLAY_INT h, -1
+    JGL_LOCK = JGL_LOCK - 1
+End Sub
+
+Sub JGLPAUSE (h As Long)
+    If Not JGL_VALID(h) Then Exit Sub
+    JGL_LOCK = JGL_LOCK + 1
+    If JGLX(h).State = JGL_PLAYING Then
+        If JGLX(h).SndH <> 0 Then _SndPause JGLX(h).SndH
+        JGLX(h).State = JGL_PAUSED
+    End If
+    JGL_LOCK = JGL_LOCK - 1
+End Sub
+
+Sub JGLSTOP (h As Long)
+    If Not JGL_VALID(h) Then Exit Sub
+    JGL_LOCK = JGL_LOCK + 1
+    JGL_FLUSH_AUDIO h
+    JGL_REPOSITION h, 0
+    JGLX(h).State = JGL_STOPPED
+    JGL_LOCK = JGL_LOCK - 1
+End Sub
+
+Sub JGLSETPOS (h As Long, Secs As Single)
+    Dim T As Single
+    If Not JGL_VALID(h) Then Exit Sub
+    JGL_LOCK = JGL_LOCK + 1
+    T = Secs
+    If T < 0 Then T = 0
+    JGL_FLUSH_AUDIO h
+    JGL_REPOSITION h, Int(T * JGLX(h).TrueFPS)
+    JGL_LOCK = JGL_LOCK - 1
+End Sub
+
+Sub JGLVOL (h As Long, Vol As Single)
+    If Not JGL_VALID(h) Then Exit Sub
+    JGL_LOCK = JGL_LOCK + 1
+    If Vol < 0 Then Vol = 0
+    JGLX(h).Volume = Vol
+    If JGLX(h).SndH <> 0 Then _SndVol JGLX(h).SndH, Vol
+    JGL_LOCK = JGL_LOCK - 1
+End Sub
+
+Sub JGLLIMIT (h As Long, Secs As Single)
+    If Not JGL_VALID(h) Then Exit Sub
+    JGLX(h).LimitSec = Secs
+End Sub
+
+Sub JGLCLOSE (h As Long)
+    If Not JGL_VALID(h) Then Exit Sub
+    JGL_LOCK = JGL_LOCK + 1
+    JGL_CLOSE_INT h
+    JGL_LOCK = JGL_LOCK - 1
+End Sub
+
+Sub JGLCLOSEALL
+    Dim h As Long
+    JGL_LOCK = JGL_LOCK + 1
+    For h = 1 To JGL_MAX_VIDEOS
+        If JGLX(h).InUse Then JGL_CLOSE_INT h
+    Next
+    JGL_LOCK = JGL_LOCK - 1
+End Sub
+
+Function JGLPLAYING% (h As Long)
+    JGLPLAYING = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGLPLAYING = (JGLX(h).State = JGL_PLAYING)
+End Function
+
+Function JGLPAUSED% (h As Long)
+    JGLPAUSED = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGLPAUSED = (JGLX(h).State = JGL_PAUSED)
+End Function
+
+Function JGLLEN# (h As Long)
+    JGLLEN = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGLLEN = JGLX(h).NumFrames / JGLX(h).TrueFPS
+End Function
+
+Function JGLGETPOS# (h As Long)
+    JGLGETPOS = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGLGETPOS = JGLX(h).FrameIdx / JGLX(h).TrueFPS
+End Function
+
+Function JGLIMAGE& (h As Long)
+    JGLIMAGE = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGLIMAGE = JGLX(h).Img
+End Function
+
+Function JGLWIDTH& (h As Long)
+    JGLWIDTH = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGLWIDTH = 320
+End Function
+
+Function JGLHEIGHT& (h As Long)
+    JGLHEIGHT = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGLHEIGHT = 200
+End Function
+
+Function JGLFPS# (h As Long)
+    JGLFPS = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGLFPS = JGLX(h).TrueFPS
+End Function
+
+Function JGLFRAMES& (h As Long)
+    JGLFRAMES = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGLFRAMES = JGLX(h).NumFrames
+End Function
+
+Function JGLFRAME& (h As Long)
+    JGLFRAME = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGLFRAME = JGLX(h).FrameIdx
+End Function
+
+Function JGLRATE& (h As Long)
+    JGLRATE = 0
+    If Not JGL_VALID(h) Then Exit Function
+    If JGLX(h).HasAudio Then JGLRATE = JGLX(h).Rate
+End Function
+
+Function JGLVERSION% (h As Long)
+    JGLVERSION = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGLVERSION = JGLX(h).Version
+End Function
+
+Function JGLCODEC$ (h As Long)
+    JGLCODEC = ""
+    If Not JGL_VALID(h) Then Exit Function
+    If JGLX(h).Codec = 1 Then JGLCODEC = "Cinema" Else JGLCODEC = "Lossless"
+End Function
+
+Function JGLTITLE$ (h As Long)
+    JGLTITLE = ""
+    If Not JGL_VALID(h) Then Exit Function
+    JGLTITLE = JGL_TITLE(h)
+End Function
+
+Function JGLPAL% (h As Long)
+    JGLPAL = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGLPAL = ((JGLX(h).Flags And &H40) <> 0)
+End Function
+
+Function JGLSID% (h As Long)
+    JGLSID = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGLSID = ((JGLX(h).Flags And &H08) <> 0)
+End Function
+
+Function JGLSOUND$ (h As Long)
+    Dim S$
+    JGLSOUND = ""
+    If Not JGL_VALID(h) Then Exit Function
+    If Not JGLX(h).HasAudio Then
+        S$ = "none"
+    Else
+        S$ = _Trim$(Str$(JGLX(h).Rate)) + " Hz "
+        If JGLX(h).Bits = 5 Then S$ = S$ + "ADPCM" Else S$ = S$ + _Trim$(Str$(JGLX(h).Bits)) + " bit"
+        If JGLX(h).Ch = 2 Then S$ = S$ + " stereo" Else S$ = S$ + " mono"
+    End If
+    If JGLX(h).Flags And &H08 Then S$ = S$ + " (+ SID tune, not played)"
+    JGLSOUND = S$
+End Function
+
+Function JGLNEWFRAME% (h As Long)
+    JGLNEWFRAME = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGL_LOCK = JGL_LOCK + 1
+    If JGLX(h).NewFrame Then
+        JGLX(h).NewFrame = 0
+        JGLNEWFRAME = -1
+    End If
+    JGL_LOCK = JGL_LOCK - 1
+End Function
+
+Function JGLERROR$
+    JGLERROR = JGL_ERRMSG
+End Function
+
+' Juggle65 frames square pixels by default: the 320 x 200 picture is 16:10.
+Function JGLHINT$ (h As Long)
+    JGLHINT = ""
+End Function
+
+Function JGLASPECT# (h As Long)
+    JGLASPECT = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGLASPECT = 320 / 200
+End Function
+
+Function JGLCROPX& (h As Long)
+    JGLCROPX = 0
+End Function
+
+Function JGLCROPW& (h As Long)
+    JGLCROPW = 0
+    If Not JGL_VALID(h) Then Exit Function
+    JGLCROPW = 320
+End Function
+
+'=============================================================================
+'  TIMER HANDLER
+'=============================================================================
+
+Sub JGLTICK
+    Dim h As Long
+    Dim Guard As Integer
+    If JGL_LOCK > 0 Then Exit Sub
+    JGL_LOCK = JGL_LOCK + 1
+    For h = 1 To JGL_MAX_VIDEOS
+        If JGLX(h).InUse Then
+            If JGLX(h).State = JGL_PLAYING And JGLX(h).SndH <> 0 Then
+                If JGLX(h).Finished Then
+                    ' last frame on screen: wait for the sound to drain
+                    If _SndRawLen(JGLX(h).SndH) <= 0 Then JGLX(h).State = JGL_STOPPED
+                Else
+                    Guard = 0
+                    Do While (_SndRawLen(JGLX(h).SndH) <= JGLX(h).TickSec * JGL_LEAD_FRAMES) _AndAlso (Guard < 3)
+                        JGL_STEP h
+                        Guard = Guard + 1
+                        If JGLX(h).Finished Then Exit Do
+                    Loop
+                End If
+            End If
+        End If
+    Next
+    JGL_LOCK = JGL_LOCK - 1
+End Sub
+
+'=============================================================================
+'  INTERNALS
+'=============================================================================
+
+Function JGL_VALID% (h As Long)
+    JGL_VALID = 0
+    If h < 1 Or h > JGL_MAX_VIDEOS Then Exit Function
+    JGL_VALID = JGLX(h).InUse
+End Function
+
+Function JGL_OPEN_INT& (FileName$)
+    Dim h As Long, I As Long, Fn As Integer
+    Dim Hd As String
+    Dim T$
+    JGL_OPEN_INT = 0
+    JGL_ERRMSG = ""
+    For I = 1 To JGL_MAX_VIDEOS
+        If Not JGLX(I).InUse Then
+            h = I
+            Exit For
+        End If
+    Next
+    If h = 0 Then
+        JGL_ERRMSG = "No free JGL handles (max" + Str$(JGL_MAX_VIDEOS) + ")"
+        Exit Function
+    End If
+    If Not _FileExists(FileName$) Then
+        JGL_ERRMSG = "File not found: " + FileName$
+        Exit Function
+    End If
+
+    Fn = FreeFile
+    Open FileName$ For Binary Access Read As Fn
+    JGLX(h) = JGL_BLANK
+    JGLX(h).FileSize = LOF(Fn)
+    If JGLX(h).FileSize < JGL_SECTOR + 3 Then
+        Close Fn
+        JGL_ERRMSG = "Not a Juggle65 file (too short)"
+        Exit Function
+    End If
+    Hd = Space$(76)
+    Get Fn, 1, Hd
+    If Left$(Hd, 4) <> "JUGL" Then
+        Close Fn
+        JGL_ERRMSG = "Not a Juggle65 file (no JUGL header)"
+        Exit Function
+    End If
+    JGLX(h).Version = Asc(Hd, 5)
+    If JGLX(h).Version > 3 Then
+        Close Fn
+        JGL_ERRMSG = "Made by a newer Juggle65 (format version" + Str$(JGLX(h).Version) + ")"
+        Exit Function
+    End If
+    JGLX(h).Flags = Asc(Hd, 6)
+    JGLX(h).FpsNum = JGL_U16(Hd, 6)
+    JGLX(h).FpsDen = JGL_U16(Hd, 8)
+    JGLX(h).NumFrames = JGL_U32(Hd, 10)
+    JGLX(h).Rate = JGL_U32(Hd, 14)
+    JGLX(h).StreamEnd = JGL_SECTOR + JGL_U32(Hd, 23)
+    If JGLX(h).StreamEnd > JGLX(h).FileSize Then JGLX(h).StreamEnd = JGLX(h).FileSize
+    T$ = Mid$(Hd, 44, 24)
+    I = InStr(T$, Chr$(0))
+    If I > 0 Then T$ = Left$(T$, I - 1)
+    JGL_TITLE(h) = T$
+    JGLX(h).Codec = Asc(Hd, 76)
+    If JGLX(h).FpsDen < 1 Then JGLX(h).FpsDen = 1
+    If JGLX(h).FpsNum < 1 Or JGLX(h).NumFrames < 1 Or JGLX(h).Codec > 1 Then
+        Close Fn
+        JGL_ERRMSG = "Bad Juggle65 header"
+        Exit Function
+    End If
+    JGLX(h).HasAudio = ((JGLX(h).Flags And 1) <> 0) And JGLX(h).Rate > 0
+    If JGLX(h).HasAudio Then
+        If JGLX(h).Flags And 2 Then JGLX(h).Ch = 2 Else JGLX(h).Ch = 1
+        If JGLX(h).Flags And &H80 Then
+            JGLX(h).Bits = 5
+        ElseIf JGLX(h).Flags And 4 Then
+            JGLX(h).Bits = 16
+        Else
+            JGLX(h).Bits = 8
+        End If
+    Else
+        JGLX(h).Rate = 22050: JGLX(h).Ch = 1: JGLX(h).Bits = 16
+    End If
+    JGLX(h).TrueFPS = JGLX(h).FpsNum / JGLX(h).FpsDen
+    JGLX(h).TickSec = 1 / JGLX(h).TrueFPS
+    JGLX(h).SnapEvery = 128
+    Do While JGLX(h).NumFrames \ JGLX(h).SnapEvery > JGL_SNAPMAX
+        JGLX(h).SnapEvery = JGLX(h).SnapEvery * 2
+    Loop
+
+    JGLX(h).InUse = -1
+    JGLX(h).Fn = Fn
+    JGLX(h).Volume = 1
+    JGLX(h).Img = _NewImage(320, 200, 32)
+    JGL_RB(h, 0) = "": JGL_RB(h, 1) = ""
+    ' the sound track: a string the size of the whole track, filled as it is read
+    If JGLX(h).HasAudio Then
+        JGLX(h).AudCap = JGL_FSTART(h, JGLX(h).NumFrames) + JGLX(h).Rate
+        JGL_AUD(h) = String$(JGLX(h).AudCap * JGLX(h).Ch * 2, 0)
+    Else
+        JGL_AUD(h) = ""
+    End If
+    JGLX(h).APos = JGL_SECTOR
+    JGL_RESTART h
+    ' the first frame: a stream that does not decode is refused now, not while playing
+    If JGL_ADVANCE(h) < 0 Then
+        JGL_ERRMSG = "Juggle65 stream does not decode"
+        JGL_CLOSE_INT h
+        Exit Function
+    End If
+    JGL_FLUSH_AUDIO h
+    JGL_REPOSITION h, 0
+    JGL_OPEN_INT = h
+End Function
+
+Sub JGL_CLOSE_INT (h As Long)
+    Dim I As Long
+    If JGLX(h).SndH <> 0 Then _SndClose JGLX(h).SndH
+    If JGLX(h).Img < -1 Then _FreeImage JGLX(h).Img
+    Close JGLX(h).Fn
+    JGLX(h) = JGL_BLANK
+    JGL_TITLE(h) = ""
+    JGL_BUF(h, 0) = "": JGL_BUF(h, 1) = ""
+    JGL_PALR(h) = "": JGL_BD(h) = "": JGL_BS(h) = ""
+    JGL_AUD(h) = ""
+    JGL_RB(h, 0) = "": JGL_RB(h, 1) = ""
+    For I = 0 To JGL_SNAPMAX
+        JGL_SNPOS(h, I) = 0
+        JGL_SNB0(h, I) = "": JGL_SNB1(h, I) = "": JGL_SNPAL(h, I) = ""
+        JGL_SNBD(h, I) = "": JGL_SNBS(h, I) = ""
+    Next
+End Sub
+
+Sub JGL_PLAY_INT (h As Long, LoopIt As Integer)
+    JGLX(h).Looping = LoopIt
+    Select Case JGLX(h).State
+        Case JGL_PAUSED
+            If JGLX(h).SndH <> 0 Then _SndPlay JGLX(h).SndH
+            JGLX(h).State = JGL_PLAYING
+        Case JGL_STOPPED
+            If JGLX(h).Finished Then JGL_REPOSITION h, 0
+            JGLX(h).State = JGL_PLAYING
+    End Select
+End Sub
+
+Sub JGL_FLUSH_AUDIO (h As Long)
+    If JGLX(h).SndH <> 0 Then _SndClose JGLX(h).SndH
+    JGLX(h).SndH = _SndOpenRaw
+    If JGLX(h).SndH <> 0 Then _SndVol JGLX(h).SndH, JGLX(h).Volume
+End Sub
+
+' Go to frame Fr: show it as the poster, the next step queues its sound.
+Sub JGL_REPOSITION (h As Long, Fr As Long)
+    If Fr < 0 Then Fr = 0
+    If Fr > JGLX(h).NumFrames - 1 Then Fr = JGLX(h).NumFrames - 1
+    JGLX(h).Finished = 0
+    JGLX(h).NextIdx = Fr
+    JGLX(h).BaseIdx = Fr
+    JGLX(h).OutDone = 0
+    JGL_SHOW_FRAME h, Fr
+End Sub
+
+' One step: queue the sound of frame NextIdx, show the frame before it (the
+' one whose sound is playing now), like TVD_STEP.
+Sub JGL_STEP (h As Long)
+    Dim k As Long
+    k = JGLX(h).NextIdx
+    JGL_QUEUE_AUDIO h, k
+    If k > JGLX(h).BaseIdx Then JGL_SHOW_FRAME h, k - 1
+    JGLX(h).NextIdx = k + 1
+    If k >= JGLX(h).NumFrames Then
+        JGL_SHOW_FRAME h, JGLX(h).NumFrames - 1
+        JGLX(h).Finished = -1
+    End If
+    If Not JGLX(h).Finished Then
+        If JGLX(h).LimitSec > 0 Then
+            If JGLX(h).FrameIdx / JGLX(h).TrueFPS >= JGLX(h).LimitSec Then JGLX(h).Finished = -1
+        End If
+    End If
+    If JGLX(h).Finished And JGLX(h).Looping Then
+        ' restart without flushing so the sound stays seamless
+        JGL_REPOSITION h, 0
+    End If
+End Sub
+
+' The first sound sample of frame n.
+Function JGL_FSTART&& (h As Long, n As Long)
+    JGL_FSTART = (CLng(n) * CLng(JGLX(h).Rate) * CLng(JGLX(h).FpsDen)) \ JGLX(h).FpsNum
+End Function
+
+' Queue the sound of frame k (silence past the end), resampled to the output.
+Sub JGL_QUEUE_AUDIO (h As Long, k As Long)
+    Dim s0 As _Integer64, s1 As _Integer64, b0 As _Integer64, Want As _Integer64
+    Dim Spf As Long, n As Long, I As Long, J As Long, c As Integer, ch As Integer
+    Dim F As Double, Src As Double, A As Single, B As Single
+
+    ch = JGLX(h).Ch
+    s0 = JGL_FSTART(h, k): s1 = JGL_FSTART(h, k + 1)
+    b0 = JGL_FSTART(h, JGLX(h).BaseIdx)
+    Spf = s1 - s0
+    If Spf < 1 Then Exit Sub
+    Want = Int(CDbl(s1 - b0) * JGL_OUT_RATE / JGLX(h).Rate + .5)
+    n = Want - JGLX(h).OutDone
+    If n < 1 Then Exit Sub
+    If UBound(JGL_PCM) < n * ch - 1 Then ReDim JGL_PCM(0 To n * ch - 1) As Single
+    If JGLX(h).HasAudio And k < JGLX(h).NumFrames Then
+        JGL_AUDIO_UPTO h, s1 + 1
+        For I = 0 To n - 1
+            Src = (I + .5) * Spf / n - .5
+            If Src < 0 Then Src = 0
+            J = Int(Src)
+            F = Src - J
+            For c = 0 To ch - 1
+                A = JGL_SAMPLE(h, s0 + J, c)
+                If J + 1 < Spf Then B = JGL_SAMPLE(h, s0 + J + 1, c) Else B = A
+                JGL_PCM(I * ch + c) = (A + (B - A) * F) / 32768
+            Next
+        Next
+    Else
+        For I = 0 To n * ch - 1
+            JGL_PCM(I) = 0
+        Next
+    End If
+    If JGLX(h).SndH <> 0 Then _SndRawBatch JGL_PCM(), ch, JGLX(h).SndH, n
+    JGLX(h).OutDone = JGLX(h).OutDone + n
+End Sub
+
+Function JGL_SAMPLE! (h As Long, s As _Integer64, c As Integer)
+    JGL_SAMPLE = 0
+    If s < 0 Or s >= JGLX(h).AudN Then Exit Function
+    JGL_SAMPLE = CVI(Mid$(JGL_AUD(h), (s * JGLX(h).Ch + c) * 2 + 1, 2))
+End Function
+
+' Show frame Fr: decode up to it and draw it into JGLIMAGE.
+Sub JGL_SHOW_FRAME (h As Long, Fr As Long)
+    Dim B As Integer
+    Dim mi As _MEM, mp As _MEM
+    Dim col As Long, y As Long, k As Long, s As Long, d As Long, R As Long, G As Long, Bl As Long, I As Long, p$
+    If Fr < 0 Or Fr >= JGLX(h).NumFrames Then Exit Sub
+    If Not JGL_GOTO(h, Fr) Then Exit Sub
+    If JGLX(h).PalDirty Then
+        JGLX(h).PalDirty = 0
+        p$ = JGL_PALR(h)
+        For I = 0 To 255
+            ' palette registers: nybbles swapped; bit 4 of red is a flag (red has 7 bits)
+            R = JGL_SWAP(Asc(p$, I + 1) And &HEF) And &HFE
+            G = JGL_SWAP(Asc(p$, 257 + I))
+            Bl = JGL_SWAP(Asc(p$, 513 + I))
+            JGL_LUT(h, I) = _RGB32(R, G, Bl)
+        Next
+    End If
+    B = Fr And 1
+    $Checking:Off
+    For col = 0 To 39
+        For y = 0 To 199
+            s = col * 1600 + y * 8 + 1
+            d = y * 320 + col * 8
+            For k = 0 To 7
+                JGL_PIX(d + k) = JGL_LUT(h, Asc(JGL_BUF(h, B), s + k))
+            Next
+        Next
+    Next
+    $Checking:On
+    mi = _MemImage(JGLX(h).Img)
+    mp = _Mem(JGL_PIX())
+    _MemCopy mp, mp.OFFSET, JGL_FB * 4 To mi, mi.OFFSET
+    _MemFree mp
+    _MemFree mi
+    JGLX(h).FrameIdx = Fr
+    JGLX(h).NewFrame = -1
+End Sub
+
+Function JGL_SWAP% (v As Long)
+    JGL_SWAP = ((v * 16) And &HF0) Or (v \ 16)
+End Function
+
+Function JGL_U16& (S$, o As Long)
+    JGL_U16 = Asc(S$, o + 1) + 256& * Asc(S$, o + 2)
+End Function
+
+Function JGL_U32&& (S$, o As Long)
+    JGL_U32 = Asc(S$, o + 1) + 256&& * Asc(S$, o + 2) + 65536&& * Asc(S$, o + 3) + 16777216&& * Asc(S$, o + 4)
+End Function
+
+' n bytes of the file at offset p (0 based), through cursor c's 64 KB cache
+Function JGL_READ$ (h As Long, c As Integer, p As _Integer64, n As Long)
+    Dim L As _Integer64
+    If n < 1 Then JGL_READ = "": Exit Function
+    If p < JGL_RBPOS(h, c) Or p + n > JGL_RBPOS(h, c) + Len(JGL_RB(h, c)) Then
+        L = JGL_CACHE
+        If n > L Then L = n
+        If p + L > JGLX(h).FileSize Then L = JGLX(h).FileSize - p
+        If L < 1 Then JGL_READ = "": Exit Function
+        JGL_RB(h, c) = Space$(L)
+        Get JGLX(h).Fn, p + 1, JGL_RB(h, c)
+        JGL_RBPOS(h, c) = p
+    End If
+    JGL_READ = Mid$(JGL_RB(h, c), p - JGL_RBPOS(h, c) + 1, n)
+End Function
+
+' ---- the picture decoder ----------------------------------------------------
+
+' back to the start of the stream
+Sub JGL_RESTART (h As Long)
+    JGLX(h).VPos = JGL_SECTOR
+    JGLX(h).FrameNext = 0
+    JGLX(h).Cur = 0
+    JGLX(h).HavePal = 0
+    JGLX(h).PalDirty = -1
+    JGLX(h).Broken = 0
+    JGL_BUF(h, 0) = String$(JGL_FB, 0)
+    JGL_BUF(h, 1) = String$(JGL_FB, 0)
+    JGL_PALR(h) = String$(768, 0)
+    JGL_BD(h) = String$(1024, 0)
+    JGL_BS(h) = String$(1024, 0)
+End Sub
+
+' Make frame Fr the last decoded frame.  False when the stream ends (or breaks) before it.
+Function JGL_GOTO% (h As Long, Fr As Long)
+    Dim j As Long, n As Long
+    JGL_GOTO = 0
+    If Fr <> JGLX(h).FrameNext - 1 Then
+        If Fr < JGLX(h).FrameNext Or Fr - JGLX(h).FrameNext >= JGLX(h).SnapEvery Then
+            ' jump: the nearest saved state at or before the frame
+            j = Fr \ JGLX(h).SnapEvery
+            If j > JGL_SNAPMAX Then j = JGL_SNAPMAX
+            Do While j > 0
+                If JGL_SNPOS(h, j) > 0 Then Exit Do
+                j = j - 1
+            Loop
+            ' (going on from where the decoder is beats restoring an earlier state)
+            If Not (Fr >= JGLX(h).FrameNext And JGLX(h).FrameNext >= j * JGLX(h).SnapEvery) Then
+                If j = 0 Then
+                    JGL_RESTART h
+                Else
+                    JGLX(h).VPos = JGL_SNPOS(h, j)
+                    JGLX(h).FrameNext = j * JGLX(h).SnapEvery
+                    JGLX(h).Cur = 0
+                    JGL_BUF(h, 0) = JGL_SNB0(h, j): JGL_BUF(h, 1) = JGL_SNB1(h, j)
+                    JGL_PALR(h) = JGL_SNPAL(h, j)
+                    JGL_BD(h) = JGL_SNBD(h, j): JGL_BS(h) = JGL_SNBS(h, j)
+                    JGLX(h).HavePal = JGL_SNHP(h, j)
+                    JGLX(h).PalDirty = -1
+                    JGLX(h).Broken = 0
+                End If
+            End If
+        End If
+        Do While JGLX(h).FrameNext - 1 < Fr
+            n = JGL_ADVANCE(h)
+            If n < 0 Then
+                ' the stream is shorter than its header says: it ends here
+                If JGLX(h).FrameNext > 0 And JGLX(h).FrameNext < JGLX(h).NumFrames Then JGLX(h).NumFrames = JGLX(h).FrameNext
+                Exit Function
+            End If
+        Loop
+    End If
+    JGL_GOTO = -1
+End Function
+
+' Decode up to the end of the next frame; its number, or -1 at the end of the stream.
+Function JGL_ADVANCE& (h As Long)
+    Dim hd$, body$, t As Long, ln As Long, p As _Integer64, j As Long, back As Integer
+    JGL_ADVANCE = -1
+    If JGLX(h).Broken Then Exit Function
+    ' a saved state before every SnapEvery'th frame
+    If JGLX(h).Cur = 0 And JGLX(h).FrameNext > 0 And (JGLX(h).FrameNext Mod JGLX(h).SnapEvery) = 0 Then
+        j = JGLX(h).FrameNext \ JGLX(h).SnapEvery
+        If j <= JGL_SNAPMAX Then
+            If JGL_SNPOS(h, j) = 0 Then
+                JGL_SNPOS(h, j) = JGLX(h).VPos
+                JGL_SNB0(h, j) = JGL_BUF(h, 0): JGL_SNB1(h, j) = JGL_BUF(h, 1)
+                JGL_SNPAL(h, j) = JGL_PALR(h)
+                JGL_SNBD(h, j) = JGL_BD(h): JGL_SNBS(h, j) = JGL_BS(h)
+                JGL_SNHP(h, j) = JGLX(h).HavePal
+            End If
+        End If
+    End If
+    Do While JGLX(h).VPos + 3 <= JGLX(h).StreamEnd
+        hd$ = JGL_READ$(h, 0, JGLX(h).VPos, 3)
+        If Len(hd$) < 3 Then Exit Do
+        t = Asc(hd$, 1)
+        ln = Asc(hd$, 2) + 256& * Asc(hd$, 3)
+        p = JGLX(h).VPos + 3
+        If p + ln > JGLX(h).FileSize Then Exit Do ' cut off
+        JGLX(h).VPos = p + ln
+        back = JGLX(h).FrameNext And 1
+        Select Case t
+            Case 1 ' VIDEO
+                body$ = JGL_READ$(h, 0, p, ln)
+                JGLX(h).Cur = JGL_OPS(h, body$, back, JGLX(h).Cur)
+                If JGLX(h).Cur < 0 Then JGLX(h).Broken = -1: Exit Function
+            Case 7 ' UNITS (Cinema)
+                body$ = JGL_READ$(h, 0, p, ln)
+                JGLX(h).Cur = JGL_UNITS(h, body$, back, JGLX(h).Cur)
+                If JGLX(h).Cur < 0 Then JGLX(h).Broken = -1: Exit Function
+            Case 6 ' CBOOK (Cinema)
+                body$ = JGL_READ$(h, 0, p, ln)
+                If Not JGL_BOOK(h, body$) Then JGLX(h).Broken = -1: Exit Function
+            Case 3 ' PALETTE
+                body$ = JGL_READ$(h, 0, p, ln)
+                If Len(body$) >= 768 Then
+                    JGL_PALR(h) = Left$(body$, 768)
+                    JGLX(h).HavePal = -1
+                    JGLX(h).PalDirty = -1
+                End If
+            Case 4 ' FRAME
+                JGL_ADVANCE = JGLX(h).FrameNext
+                JGLX(h).FrameNext = JGLX(h).FrameNext + 1
+                JGLX(h).Cur = 0
+                Exit Function
+            Case 255 ' END
+                Exit Do
+        End Select
+    Loop
+End Function
+
+' The ops of one VIDEO chunk (Lossless); the new cursor, or -1 when the chunk is bad.
+Function JGL_OPS& (h As Long, body$, back As Integer, cur As Long)
+    Dim i As Long, hb As Long, op As Long, l As Long, n As Long, d As Long, s As Long, k As Long, t As Long, v As Long
+    Dim front As Integer, L0 As Long
+    front = 1 - back
+    L0 = Len(body$)
+    JGL_OPS = -1
+    i = 1
+    Do
+        If i > L0 Then Exit Function
+        hb = Asc(body$, i): i = i + 1
+        op = hb \ 32: l = hb And 31
+        If op = 7 Then
+            If l = 0 Then JGL_OPS = cur
+            Exit Function
+        End If
+        If l = 0 Then Exit Function
+        If l <= 29 Then
+            n = l
+        ElseIf l = 30 Then
+            If i > L0 Then Exit Function
+            n = 30 + Asc(body$, i): i = i + 1
+        Else
+            If i + 1 > L0 Then Exit Function
+            n = Asc(body$, i) + 256& * Asc(body$, i + 1): i = i + 2
+        End If
+        If cur + n > JGL_FB Then Exit Function
+        Select Case op
+            Case 0 ' SKIP
+            Case 1 ' LIT
+                If i + n - 1 > L0 Then Exit Function
+                Mid$(JGL_BUF(h, back), cur + 1, n) = Mid$(body$, i, n)
+                i = i + n
+            Case 2 ' FILL
+                If i > L0 Then Exit Function
+                Mid$(JGL_BUF(h, back), cur + 1, n) = String$(n, Asc(body$, i))
+                i = i + 1
+            Case 3 ' PREV
+                Mid$(JGL_BUF(h, back), cur + 1, n) = Mid$(JGL_BUF(h, front), cur + 1, n)
+            Case 4 ' MOVE
+                If i + 1 > L0 Then Exit Function
+                d = Asc(body$, i) + 256& * Asc(body$, i + 1): i = i + 2
+                If d > 32767 Then d = d - 65536
+                s = cur + d
+                If s < 0 Or s + n > JGL_FB Then Exit Function
+                Mid$(JGL_BUF(h, back), cur + 1, n) = Mid$(JGL_BUF(h, front), s + 1, n)
+            Case 5 ' MASK
+                If i + n > L0 Then Exit Function
+                t = Asc(body$, i): i = i + 1
+                For k = 0 To n - 1
+                    v = Asc(body$, i + k)
+                    If v <> t Then Asc(JGL_BUF(h, back), cur + k + 1) = v
+                Next
+                i = i + n
+            Case 6 ' SELF
+                If i + 1 > L0 Then Exit Function
+                d = Asc(body$, i) + 256& * Asc(body$, i + 1): i = i + 2
+                If d < n Or cur < d Then Exit Function
+                Mid$(JGL_BUF(h, back), cur + 1, n) = Mid$(JGL_BUF(h, back), cur - d + 1, n)
+        End Select
+        cur = cur + n
+    Loop
+End Function
+
+' A CBOOK chunk: codebook D (0) or S (1), 32 groups of a mask byte and 4 bytes an entry.
+Function JGL_BOOK% (h As Long, body$)
+    Dim i As Long, g As Long, k As Long, m As Long, bk As Long
+    JGL_BOOK = 0
+    If Len(body$) < 1 Then Exit Function
+    bk = Asc(body$, 1)
+    If bk > 1 Then Exit Function
+    i = 2
+    For g = 0 To 31
+        If i > Len(body$) Then Exit Function
+        m = Asc(body$, i): i = i + 1
+        For k = 0 To 7
+            If m And (2 ^ k) Then
+                If i + 3 > Len(body$) Then Exit Function
+                If bk = 0 Then
+                    Mid$(JGL_BD(h), (g * 8 + k) * 4 + 1, 4) = Mid$(body$, i, 4)
+                Else
+                    Mid$(JGL_BS(h), (g * 8 + k) * 4 + 1, 4) = Mid$(body$, i, 4)
+                End If
+                i = i + 4
+            End If
+        Next
+    Next
+    JGL_BOOK = -1
+End Function
+
+' A UNITS chunk (Cinema): runs of 8 x 4 units; the new unit cursor, or -1 when bad.
+Function JGL_UNITS& (h As Long, body$, back As Integer, cur As Long)
+    Dim i As Long, hb As Long, n As Long, t As Long, u As Long, m As Long, hh As Long, mode As Long
+    Dim hbase As Long, q As Long, p As Long, e As Long, r As Long, c As Long, L0 As Long
+    L0 = Len(body$)
+    JGL_UNITS = -1
+    i = 1
+    Do
+        If i > L0 Then Exit Function
+        hb = Asc(body$, i): i = i + 1
+        n = (hb And 63) + 1
+        t = hb \ 64
+        If t = 3 Then
+            If i = L0 + 1 Then JGL_UNITS = cur
+            Exit Function
+        End If
+        If cur + n > 2000 Then Exit Function
+        If t = 1 Then
+            Mid$(JGL_BUF(h, back), cur * 32 + 1, n * 32) = Mid$(JGL_BUF(h, 1 - back), cur * 32 + 1, n * 32)
+        ElseIf t = 2 Then
+            For u = cur To cur + n - 1
+                If i > L0 Then Exit Function
+                m = Asc(body$, i): i = i + 1
+                For hh = 0 To 1
+                    mode = (m \ (4 ^ hh)) And 3
+                    hbase = u * 32 + hh * 4 + 1
+                    Select Case mode
+                        Case 0 ' detailed: four 2x2 patterns from codebook D
+                            If i + 3 > L0 Then Exit Function
+                            For q = 0 To 3
+                                e = Asc(body$, i + q) * 4
+                                For p = 0 To 3
+                                    Asc(JGL_BUF(h, back), hbase + JGL_QUAD(q) + JGL_PIXO(p)) = Asc(JGL_BD(h), e + p + 1)
+                                Next
+                            Next
+                            i = i + 4
+                        Case 1 ' smooth: one 2x2 pattern from codebook S, each pixel doubled
+                            If i > L0 Then Exit Function
+                            e = Asc(body$, i) * 4
+                            For q = 0 To 3
+                                c = Asc(JGL_BS(h), e + q + 1)
+                                For p = 0 To 3
+                                    Asc(JGL_BUF(h, back), hbase + JGL_QUAD(q) + JGL_PIXO(p)) = c
+                                Next
+                            Next
+                            i = i + 1
+                        Case 2 ' raw: 16 palette indices
+                            If i + 15 > L0 Then Exit Function
+                            For r = 0 To 3
+                                Mid$(JGL_BUF(h, back), hbase + r * 8, 4) = Mid$(body$, i + r * 4, 4)
+                            Next
+                            i = i + 16
+                        Case Else
+                            Exit Function
+                    End Select
+                Next
+            Next
+        End If
+        cur = cur + n
+    Loop
+End Function
+
+' ---- the sound decoder --------------------------------------------------------
+
+' Decode the sound track until it holds Need samples a channel (or the stream ends).
+Sub JGL_AUDIO_UPTO (h As Long, Need As _Integer64)
+    Dim hd$, body$, t As Long, ln As Long, p As _Integer64
+    Dim ch As Integer, bytes As Long, n As Long, blk As Long, I As Long, c As Integer, v As Long
+    Dim half As Long, nb As Long, b As Long, o As Long, sh As Long, pr As Long, cd As Long, s1 As Long, s2 As Long
+    Dim out$, w As Long, cnt As Long
+    If Not JGLX(h).HasAudio Then Exit Sub
+    ch = JGLX(h).Ch
+    Do While JGLX(h).AudN < Need And Not JGLX(h).AEnded
+        If JGLX(h).APos + 3 > JGLX(h).StreamEnd Then JGLX(h).AEnded = -1: Exit Do
+        hd$ = JGL_READ$(h, 1, JGLX(h).APos, 3)
+        If Len(hd$) < 3 Then JGLX(h).AEnded = -1: Exit Do
+        t = Asc(hd$, 1)
+        ln = Asc(hd$, 2) + 256& * Asc(hd$, 3)
+        p = JGLX(h).APos + 3
+        If p + ln > JGLX(h).FileSize Then JGLX(h).AEnded = -1: Exit Do
+        JGLX(h).APos = p + ln
+        If t = 255 Then JGLX(h).AEnded = -1: Exit Do
+        If t = 2 And ln > 0 Then
+            body$ = JGL_READ$(h, 1, p, ln)
+            If JGLX(h).Bits = 5 Then
+                ' block ADPCM: per channel, blocks of 8 samples in 5 bytes
+                half = ln \ ch
+                nb = half \ 5
+                cnt = nb * 8
+                out$ = String$(cnt * ch * 2, 0)
+                For c = 0 To ch - 1
+                    If c = 0 Then s1 = JGLX(h).S1L: s2 = JGLX(h).S2L Else s1 = JGLX(h).S1R: s2 = JGLX(h).S2R
+                    For b = 0 To nb - 1
+                        o = c * half + b * 5 + 1
+                        sh = Asc(body$, o) \ 16
+                        pr = Asc(body$, o) And 7
+                        For I = 0 To 7
+                            If (I And 1) = 0 Then cd = Asc(body$, o + 1 + I \ 2) \ 16 Else cd = Asc(body$, o + 1 + I \ 2) And 15
+                            v = JGL_W16(JGL_PREDICT(pr, s1, s2) + JGL_W16((cd - 8) * (2& ^ sh)))
+                            s2 = s1: s1 = v
+                            w = ((b * 8 + I) * ch + c) * 2 + 1
+                            Mid$(out$, w, 2) = MKI$(v)
+                        Next
+                    Next
+                    If c = 0 Then JGLX(h).S1L = s1: JGLX(h).S2L = s2 Else JGLX(h).S1R = s1: JGLX(h).S2R = s2
+                Next
+            Else
+                ' PCM: the left block, then the right block; 8 bit samples are signed
+                If JGLX(h).Bits = 16 Then bytes = 2 Else bytes = 1
+                cnt = ln \ (bytes * ch)
+                blk = cnt * bytes
+                out$ = String$(cnt * ch * 2, 0)
+                For I = 0 To cnt - 1
+                    For c = 0 To ch - 1
+                        o = c * blk + I * bytes + 1
+                        If bytes = 2 Then
+                            Mid$(out$, (I * ch + c) * 2 + 1, 2) = Mid$(body$, o, 2)
+                        Else
+                            v = Asc(body$, o)
+                            If v > 127 Then v = v - 256
+                            Mid$(out$, (I * ch + c) * 2 + 1, 2) = MKI$(v * 256)
+                        End If
+                    Next
+                Next
+            End If
+            ' onto the track (it grows when the header's estimate was short)
+            If (JGLX(h).AudN + cnt) * ch * 2 > Len(JGL_AUD(h)) Then
+                JGL_AUD(h) = JGL_AUD(h) + String$(Len(JGL_AUD(h)) + cnt * ch * 2, 0)
+            End If
+            If cnt > 0 Then Mid$(JGL_AUD(h), JGLX(h).AudN * ch * 2 + 1, cnt * ch * 2) = out$
+            JGLX(h).AudN = JGLX(h).AudN + cnt
+        End If
+    Loop
+End Sub
+
+Function JGL_W16& (x As Long)
+    JGL_W16 = ((x + 32768) And 65535) - 32768
+End Function
+
+' ADPCM predictors (16 bit, wrapping, arithmetic shifts; d = s1 - s2)
+Function JGL_PREDICT& (p As Long, s1 As Long, s2 As Long)
+    Dim d As Long
+    d = JGL_W16(s1 - s2)
+    Select Case p
+        Case 0: JGL_PREDICT = 0
+        Case 1: JGL_PREDICT = s1
+        Case 2: JGL_PREDICT = JGL_W16(s1 + d)
+        Case 3: JGL_PREDICT = JGL_W16(s1 + JGL_SAR(d, 1))
+        Case 4: JGL_PREDICT = JGL_W16(s1 + JGL_SAR(d, 2))
+        Case 5: JGL_PREDICT = JGL_W16(JGL_W16(s1 + JGL_SAR(d, 1)) + JGL_SAR(d, 2))
+        Case 6: JGL_PREDICT = JGL_W16(s1 - JGL_SAR(s1, 3))
+        Case Else: JGL_PREDICT = JGL_W16(JGL_W16(s1 + JGL_SAR(d, 1)) - JGL_SAR(s2, 3))
+    End Select
+End Function
+
+' arithmetic shift right (rounds toward minus infinity, as >> on a signed number)
+Function JGL_SAR& (x As Long, n As Long)
+    JGL_SAR = Int(x / (2& ^ n))
+End Function

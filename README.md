@@ -21,6 +21,9 @@ PLAYMOVIES-VID [-PLAY] file [file ...]
 - Plays **WildBits K2** `.vid` videos (F256BMV3 / BMV2: 320 x 176 or 320 x 88, 256 colours, MP3 sound,
   `K2-HANDLES.BM`), as made by the Maker's WildBits K2 output and SprySloth's `convert.py`
   ([wildbits-video-player](https://github.com/cmassat/wildbits-video-player/tree/sd-25mhz-core), MIT, by SprySloth).
+- Plays **MEGA65 Juggle65** `.JGL` videos (320 x 200, 256 colours, Lossless or Cinema, PCM or ADPCM sound,
+  `JGL-HANDLES.BM`), as made by the Maker's MEGA65 output and Tiwaz's `juggle65`
+  ([Juggle65](https://github.com/TiwazM/Juggle65), MIT, by Tiwaz). SID tunes in a stream are not played.
 - Plays ordinary video files (MP4, MKV, AVI, WebM, MOV, streams) through **VLC 3.x**.
 - Several files make a play list (Previous / Next).
 - Window with a menu bar, seek slider with elapsed and total time, buttons for Open, Info,
@@ -37,6 +40,8 @@ PLAYMOVIES-VID [-PLAY] file [file ...]
     ([wildbits-video-player](https://github.com/cmassat/wildbits-video-player/tree/sd-25mhz-core), MIT, see `LICENSE-K2PLAYER.txt`)
   - Amiga SPV (VTYPE 199): `MOVIE`, a Shell program (Kickstart 2.0+) that plays `MOVIE.SPV` from its own folder;
     the name must fit an Amiga disk (30 characters)
+  - MEGA65 Juggle65 .JGL: `MOVIE.PRG`, Tiwaz's player (Lossless or Cinema, chosen by the video) with the video's
+    name in it, exactly as `juggle65` writes it (plain ASCII name, up to 62 characters; see `LICENSE-JUGGLE65.txt`)
 - Keys: Space play/pause, Left/Right seek, Up/Down volume, M mute, F full screen, Z zoom,
   I information, O open, PgUp/PgDn previous/next, U/D/R frame rate up/down/reset (SPV), Esc leaves full screen, stops, and quits.
 
