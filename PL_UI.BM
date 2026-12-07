@@ -699,11 +699,17 @@ End Sub
 Sub PL_SetTitle
     If Not VIDEO_OPEN Then SetCaption PlayerIF, "X16 Movie Player": Exit Sub
     If MULTI_PLAY Then
-        SetCaption PlayerIF, "X16 Movie Player - " + _Trim$(Str$(PL_LISTPOS + 1)) + " of " + _Trim$(Str$(VIDEO_FILE_COUNT)) + ":  " + PL_CapName$(CURRENT_VIDEO_FILE$)
+        SetCaption PlayerIF, PL_TitleHead$ + _Trim$(Str$(PL_LISTPOS + 1)) + " of " + _Trim$(Str$(VIDEO_FILE_COUNT)) + ":  " + PL_CapName$(CURRENT_VIDEO_FILE$)
     Else
-        SetCaption PlayerIF, "X16 Movie Player - " + PL_CapName$(CURRENT_VIDEO_FILE$)
+        SetCaption PlayerIF, PL_TitleHead$ + PL_CapName$(CURRENT_VIDEO_FILE$)
     End If
 End Sub
+
+' the title bar while a video is open: "Playing - " for JPEG / WebP SPV videos and everything VLC
+' plays, "Retro Player - " for the retro formats (SPV, TVD, K2, MEGA65)
+Function PL_TitleHead$
+    If PINFO.Lib = VID_TYPE_VLC Or IS_MJPG Then PL_TitleHead$ = "Playing - " Else PL_TitleHead$ = "Retro Player - "
+End Function
 
 ' ---------------------------------------------------------------------------------
 '  bookmarks
@@ -1641,7 +1647,7 @@ Sub PL_Fps (D As Integer)
 End Sub
 
 Sub PL_FPSMSG
-    SetCaption PlayerIF, "X16 Movie Player - " + PL_CapName$(CURRENT_VIDEO_FILE$) + "    (" + Left$(_Trim$(Str$(TRUE_FPS)), 6) + " fps)"
+    SetCaption PlayerIF, PL_TitleHead$ + PL_CapName$(CURRENT_VIDEO_FILE$) + "    (" + Left$(_Trim$(Str$(TRUE_FPS)), 6) + " fps)"
     If PL_INFOVIEW Then PL_NEEDDRAW = _TRUE
 End Sub
 
