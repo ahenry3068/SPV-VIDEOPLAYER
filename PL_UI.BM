@@ -181,7 +181,8 @@ Sub PL_About
     M$ = M$ + "        (c) 2026" + NL$ + NL$
     M$ = M$ + "Distributed under the MIT no attribution license" + NL$
     M$ = M$ + "https://opensource.org/license/mit-0" + NL$ + NL$
-    M$ = M$ + "The WildBits K2 player is by SprySloth (MIT)." + NL$
+    M$ = M$ + "The WildBits K2 player is by SprySloth," + NL$
+    M$ = M$ + "github.com/cmassat/wildbits-mmu-video-player" + NL$
     M$ = M$ + "The MEGA65 Juggle65 format and player are by Tiwaz (MIT)," + NL$
     M$ = M$ + "github.com/TiwazM/Juggle65"
     _MessageBox "About X16 Movie Player", M$, "info"
@@ -501,8 +502,9 @@ Sub PL_BuildInfo
         PL_Row "FPS", _Trim$(Str$(PINFO.FPSByte))
         PL_Row "Frames", PL_Commas(PINFO.NumFrames)
         PL_Blank
-        PL_Row "Frame resolution", _Trim$(Str$(PINFO.FrameW)) + " x " + _Trim$(Str$(PINFO.FrameH)) + ", 256 colours (24 bit palette)"
-        If PINFO.FrameH <= 120 Then PL_Row "Shown as", _Trim$(Str$(PINFO.FrameW)) + " x " + _Trim$(Str$(PINFO.FrameH * 2)) + " (each row twice)"
+        If PINFO.FrameH = 132 Then T$ = "  (lo-res)" Else T$ = "  (hi-res)"
+        PL_Row "Frame resolution", _Trim$(Str$(PINFO.FrameW)) + " x " + _Trim$(Str$(PINFO.FrameH)) + ", 255 colours (24 bit palette)" + T$
+        If PINFO.FrameH < 176 Then PL_Row "Shown as", _Trim$(Str$(PINFO.FrameW)) + " x 176 (three rows as four, as on the K2)"
         PL_Row "Aspect ratio", Left$(_Trim$(Str$(PLAY_AR)), 5) + " : 1"
         PL_Row "Frame size", PL_Commas(PINFO.FrameBufSize) + " bytes"
         PL_Blank
@@ -1364,14 +1366,12 @@ Sub PL_WritePRG
             M$ = M$ + " were written next to the video."
 
         Case PL_PLAT_K2
-            ' the WildBits K2 player (SprySloth, MIT) with the movie's name in its K2NAME64 slot
+            ' SprySloth's MMU-window K2 player (25 MHz SD core) with the movie's name in its K2NAME64 slot
             If Len(N$) < 5 Or Len(N$) > 52 Or LCase$(GetFileExt(N$)) <> ".vid" Or Left$(N$, 1) = "." Or Left$(N$, 1) = " " Then
                 _MessageBox "K2 file name", "The K2 player opens names of up to 52 characters ending in .vid:" + Chr$(13) + N$, "warning"
                 Exit Sub
             End If
-            R = _MessageBox("WildBits K2 SD core", "Which SD core does the K2 run?" + Chr$(13) + Chr$(13) + "YES = 25 MHz SD core" + Chr$(13) + "NO = 12.5 MHz SD core", "yesnocancel", "question", 1)
-            If R = 0 Then Exit Sub
-            If R = 1 Then T$ = _Embedded$("k2player") Else T$ = _Embedded$("k2player12")
+            T$ = _Embedded$("k2player")
             I = InStr(T$, "K2NAME64")
             If I = 0 Then _MessageBox "K2 player", "The K2 player template has no name slot.", "error": Exit Sub
             I = I + 8
@@ -1380,9 +1380,7 @@ Sub PL_WritePRG
             Mid$(T$, I, 2) = MKI$(Len(N$))
             Mid$(T$, I + 2, 65) = N$ + String$(65 - Len(N$), 0)
             _WriteFile D$ + B$ + ".pgz", T$
-            M$ = B$ + ".pgz  (WildBits K2 player, "
-            If R = 1 Then M$ = M$ + "25 MHz" Else M$ = M$ + "12.5 MHz"
-            M$ = M$ + " SD core) was written next to the video." + Chr$(13) + "Copy both to the SD card root."
+            M$ = B$ + ".pgz  (SprySloth's K2 player, 25 MHz SD core) was written next to the video." + Chr$(13) + "Copy both to the SD card root."
 
         Case PL_PLAT_AMIGA
             ' AMIPLAY-TEMPLATE with the video's name over its marker; started in a Shell as  MOVIE

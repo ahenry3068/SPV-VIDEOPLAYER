@@ -2,10 +2,12 @@ $IncludeOnce
 '=============================================================================
 '  K2-HANDLES.BM    -    WildBits K2 (F256) video playback for QB64-PE
 '
-'  Plays the F256BMV3 / F256BMV2 ".vid" files of SprySloth's K2 video player,
-'  as written by X16 Movie Maker (WildBits K2 output) and SprySloth's
-'  convert.py: 320 x 176 (or 320 x 88) pictures with 256 colours from a 24 bit
-'  palette, and an MP3 sound track.  Same calling convention as SPV-HANDLES.BM:
+'  Plays the F256BMV1 ".vid" files of SprySloth's MMU-window K2 video player
+'  (https://github.com/cmassat/wildbits-mmu-video-player), as written by X16
+'  Movie Maker (WildBits K2 output) and his tools/convert.py: two presets,
+'  hi-res 320 x 176 at 12 fps and lo-res 320 x 132 at 15 fps (the K2 shows
+'  three stored rows as four), 255 colours a frame, MP3 sound.  Same calling
+'  convention as SPV-HANDLES.BM:
 '
 '  h& = K2OPEN(file$)       K2PLAY h&         K2LOOP h&        K2PAUSE h&
 '  K2STOP h&                K2PLAYING(h&)     K2PAUSED(h&)     K2LEN#(h&)
@@ -14,32 +16,25 @@ $IncludeOnce
 '  K2IMAGE&(h&)  K2NEWFRAME%(h&)  K2WIDTH&  K2HEIGHT&  K2FPS#
 '  K2FRAMES&  K2FRAME&      K2ERROR$          K2TICK
 '  K2HINT$  K2ASPECT#  K2CROPX&  K2CROPW&       (same meaning as the SPV ones)
+'  K2ROWS&(h&)  the stored rows (176 / 132)     K2KBPS&  K2MP3RATE&  K2VERSION%
 '
 '  Driven by a timer exactly like SPV: call K2TICK from ON TIMER (VIDTICK in
 '  VID-HANDLES.BM already does).  The MP3 is the clock: the picture follows
 '  _SNDGETPOS.  A file without sound runs on the system timer.
 '
 '  FILE LAYOUT (little endian; see K2-FORMAT.md in X16-MOVIEMAKER)
-'     0  8 bytes  "F256BMV3" (or "F256BMV2": no change / repeat frames)
-'     8  byte     frames a second (60 / fps = 60 Hz ticks a frame)
-'     9  byte     width / 2
-'    10  byte     height (176, or 88: each row shown twice)
-'    12  dword    number of frames
-'    17  word     MP3 kbps            19  word   MP3 sample rate
-'    23  dword    MP3 bytes in the file
-'    27  byte     ticks a frame (0: 60 / fps)
-'   512  one record a frame, a whole number of 512 byte sectors:
-'          bytes 0-1  MP3 bytes in this record (they follow from byte 6)
-'          byte  2    0 raw, 1 RLE picture, 2 RLE change, 3 repeat
-'          byte  3    sectors in the record
-'          bytes 4-5  picture bytes
-'          sectors 3-4  palette: 256 x (Blue, Green, Red, 0)
-'          sector 5 on  the picture
-'   RLE: $80+n = next byte n+1 times; c < $80 = copy the next c+1 bytes;
-'        in change frames $00 lo hi skips that many pixels.
-'   The K2 player draws into two bitmaps and flips: a change frame changes
-'   the picture of TWO pictures ago.  A repeat frame shows the same picture.
-'   Colour 0 is transparent on the K2 (black here).
+'     0  8 bytes  "F256BMV1"           8  byte   fps (display)
+'     9  byte     width / 2 (160)     10  byte   rows (176 / 132)
+'    11  byte     bitmap top row (32) 12  dword  frames
+'    16  byte     sectors a frame (115 / 88)    17  word  MP3 kbps
+'    19  dword    sample rate         23  dword  MP3 bytes in the file
+'    27  byte     ticks a frame (5 / 4)
+'   512  one block a frame, all the same size:
+'          sectors 0-2  a word (slice length), then that many MP3 bytes
+'          sectors 3-4  palette: 256 x (Blue, Green, Red, 0); index 0 transparent
+'          sector 5 on  the pixels, 320 a row, rows back to back
+'   On the K2 the picture fills a 640 x 352 box (the 320 x 240 bitmap doubled):
+'   display row d of 176 shows stored row d * rows \ 176.  Colour 0 is black here.
 '=============================================================================
 
 Const K2_MAX_VIDEOS = 8
@@ -54,9 +49,11 @@ Type K2H_SLOT
     State As Integer
     Looping As Integer
     NewFrame As Integer
-    Version As Integer ' 2 or 3
+    Version As Integer ' 1 (F256BMV1)
+    Sect As Long ' sectors a frame
     W As Long
-    H As Long
+    H As Long ' the picture (176 rows: lo-res is shown as on the K2)
+    Rows As Long ' the stored rows
     DispW As Long ' the shape it has on the K2 screen
     DispH As Long
     FPS As Long
@@ -66,8 +63,6 @@ Type K2H_SLOT
     MP3Rate As Long
     MP3Bytes As _Integer64
     FrameIdx As Long ' frame on screen (-1: none yet)
-    Par As Integer ' the hidden bitmap (0 / 1) the next picture is drawn into
-    Shown As Integer ' the bitmap on screen (-1: none yet)
     Img As Long
     SndH As Long
     Volume As Single
@@ -75,18 +70,12 @@ Type K2H_SLOT
     ClockBase As Double ' sound-less clock: seconds at ClockT0
     ClockT0 As Double
     FileSize As _Integer64
-    Ix0 As Long ' its first entry in K2_OFS / K2_TYP
 End Type
 
 Dim Shared K2X(1 To K2_MAX_VIDEOS) As K2H_SLOT
 Dim Shared K2_BLANK As K2H_SLOT
 Dim Shared K2_LOCK As Integer
 Dim Shared K2_ERRMSG As String
-ReDim Shared K2_OFS(0 To 0) As _Integer64 ' record offsets, all open videos (each from its Ix0)
-ReDim Shared K2_TYP(0 To 0) As _Byte ' record types
-Dim Shared K2_IXTOP As Long
-Dim Shared K2_BUF(1 To K2_MAX_VIDEOS, 0 To 1) As String ' the two K2 bitmaps (one byte a pixel)
-Dim Shared K2_PAL(1 To K2_MAX_VIDEOS, 0 To 1) As String ' each bitmap's palette (1024 bytes, B G R 0)
 ReDim Shared K2_PIX(0 To 0) As _Unsigned Long
 
 '=============================================================================
@@ -285,6 +274,12 @@ Function K2VERSION% (h As Long)
     If K2_VALID(h) Then K2VERSION = K2X(h).Version
 End Function
 
+' the stored rows: 176 (hi-res) or 132 (lo-res, shown as 176)
+Function K2ROWS& (h As Long)
+    K2ROWS = 0
+    If K2_VALID(h) Then K2ROWS = K2X(h).Rows
+End Function
+
 '=============================================================================
 '  TIMER HANDLER
 '=============================================================================
@@ -299,17 +294,8 @@ Sub K2TICK
                 T = K2_CLOCK#(h)
                 Want = Int(T * K2X(h).TrueFPS)
                 If Want > K2X(h).NumFrames - 1 Then Want = K2X(h).NumFrames - 1
-                If Want > K2X(h).FrameIdx + 30 Then
-                    ' far behind (a slow machine or a long stall): jump, do not decode every frame
-                    K2_GOTO_FRAME h, Want
-                Else
-                    Guard = 0
-                    Do While K2X(h).FrameIdx < Want And Guard < 4
-                        K2_DECODE h, K2X(h).FrameIdx + 1
-                        Guard = Guard + 1
-                    Loop
-                    If Guard > 0 Then K2_RENDER h
-                End If
+                ' every block stands alone: show the frame that is due
+                If Want <> K2X(h).FrameIdx Then K2_SHOW h, Want
                 If K2_ENDED(h, T) Then
                     If K2X(h).Looping Then
                         K2_SEEK h, 0
@@ -376,8 +362,8 @@ End Sub
 
 Function K2_OPEN_INT& (FileName$)
     Dim h As Long, I As Long, Fn As Integer
-    Dim Hdr As String * 512, Rec As String * 6
-    Dim P As _Integer64, N As Long, Sect As Long, Typ As Long, MP3$, Chunk$, NA As Long
+    Dim Hdr As String * 512
+    Dim P As _Integer64, N As Long, MP3$, Chunk$, NA As Long, Blk As _Integer64
     K2_OPEN_INT = 0
     K2_ERRMSG = ""
     For I = 1 To K2_MAX_VIDEOS
@@ -392,80 +378,60 @@ Function K2_OPEN_INT& (FileName$)
     K2X(h).FileSize = LOF(Fn)
     If K2X(h).FileSize < K2_HDR_SIZE + 2560 Then Close Fn: K2_ERRMSG = "Not a K2 video (too short)": Exit Function
     Get Fn, 1, Hdr
-    Select Case Left$(Hdr, 8)
-        Case "F256BMV3": K2X(h).Version = 3
-        Case "F256BMV2": K2X(h).Version = 2
-        Case Else
-            Close Fn
-            If Left$(Hdr, 7) = "F256TXV" Then
-                K2_ERRMSG = "K2 text mode videos (" + Left$(Hdr, 8) + ") are not supported"
-            Else
-                K2_ERRMSG = "Not a K2 bitmap video (no F256BMV3 header)"
-            End If
-            Exit Function
-    End Select
+    If Left$(Hdr, 8) <> "F256BMV1" Then
+        Close Fn
+        If Left$(Hdr, 4) = "F256" Then
+            K2_ERRMSG = "An old K2 video (" + Left$(Hdr, 8) + "): SprySloth's MMU-window player plays F256BMV1 only. Convert it again."
+        Else
+            K2_ERRMSG = "Not a K2 video (no F256BMV1 header)"
+        End If
+        Exit Function
+    End If
+    K2X(h).Version = 1
     K2X(h).FPS = Asc(Hdr, 9)
     K2X(h).W = Asc(Hdr, 10) * 2
-    K2X(h).H = Asc(Hdr, 11)
+    K2X(h).Rows = Asc(Hdr, 11)
     K2X(h).NumFrames = CVL(Mid$(Hdr, 13, 4))
+    K2X(h).Sect = Asc(Hdr, 17)
     K2X(h).Kbps = CVI(Mid$(Hdr, 18, 2)) And &HFFFF&
-    K2X(h).MP3Rate = CVI(Mid$(Hdr, 20, 2)) And &HFFFF&
+    K2X(h).MP3Rate = CVL(Mid$(Hdr, 20, 4))
     K2X(h).MP3Bytes = CVL(Mid$(Hdr, 24, 4)) And &HFFFFFFFF&&
     I = Asc(Hdr, 28)
     If I = 0 And K2X(h).FPS > 0 Then I = 60 \ K2X(h).FPS
-    If K2X(h).FPS < 1 Or I < 1 Or K2X(h).W < 8 Or K2X(h).H < 8 Or K2X(h).NumFrames < 1 Then
+    If K2X(h).FPS < 1 Or I < 1 Or K2X(h).W <> 320 Or K2X(h).Rows < 8 Or K2X(h).Rows > 176 Or K2X(h).NumFrames < 1 Or K2X(h).Sect < 5 + (K2X(h).W * K2X(h).Rows + 511) \ 512 Then
         Close Fn: K2_ERRMSG = "Bad K2 video header": Exit Function
     End If
     K2X(h).TrueFPS = 60 / I
-    ' its shape on the K2 screen (320 x 240, square pixels): 88 lines are shown twice, 160 wide doubled
-    K2X(h).DispW = K2X(h).W: If K2X(h).W <= 160 Then K2X(h).DispW = K2X(h).W * 2
-    K2X(h).DispH = K2X(h).H: If K2X(h).H <= 120 Then K2X(h).DispH = K2X(h).H * 2
+    ' its shape on the K2 screen: the 640 x 352 box (176 display rows, the bitmap doubled)
+    K2X(h).H = 176
+    K2X(h).DispW = 640: K2X(h).DispH = 352
 
-    ' index the records and gather the MP3 stream
-    NA = 0
-    For I = 1 To K2_MAX_VIDEOS
-        If K2X(I).InUse Then NA = -1
-    Next
-    If Not NA Then K2_IXTOP = 0 ' nothing else open: start the index over
-    K2X(h).Ix0 = K2_IXTOP
-    If UBound(K2_OFS) < K2_IXTOP + K2X(h).NumFrames Then
-        ReDim _Preserve K2_OFS(0 To K2_IXTOP + K2X(h).NumFrames) As _Integer64
-        ReDim _Preserve K2_TYP(0 To K2_IXTOP + K2X(h).NumFrames) As _Byte
-    End If
+    ' the frames the file holds, and the MP3 stream from their audio sectors
+    Blk = K2X(h).Sect * 512&&
+    N = (K2X(h).FileSize - K2_HDR_SIZE) \ Blk
+    If N < K2X(h).NumFrames Then K2X(h).NumFrames = N ' a cut off file plays what it has
+    If K2X(h).NumFrames < 1 Then Close Fn: K2_ERRMSG = "K2 video has no readable frames": Exit Function
     If K2X(h).MP3Bytes > K2X(h).FileSize Then K2X(h).MP3Bytes = K2X(h).FileSize \ 8
-    P = K2_HDR_SIZE
     MP3$ = Space$(K2X(h).MP3Bytes + 2048): NA = 0
+    Chunk$ = Space$(1536)
     For I = 0 To K2X(h).NumFrames - 1
-        If P + 2560 > K2X(h).FileSize Then Exit For ' a cut off file plays what it has
-        Get Fn, P + 1, Rec
-        N = CVI(Left$(Rec, 2)) And &HFFFF&
-        Typ = Asc(Rec, 3)
-        Sect = Asc(Rec, 4)
-        If Sect < 5 Or Typ > 3 Or N > 1530 Then Exit For
-        If P + Sect * 512 > K2X(h).FileSize Then Exit For
-        If K2X(h).Version = 2 And Typ > 1 Then Exit For
-        K2_OFS(K2X(h).Ix0 + I) = P
-        K2_TYP(K2X(h).Ix0 + I) = Typ
+        P = K2_HDR_SIZE + I * Blk
+        Get Fn, P + 1, Chunk$
+        N = CVI(Left$(Chunk$, 2)) And &HFFFF&
+        If N > 1534 Then N = 1534
         If N > 0 Then
-            Chunk$ = Space$(N)
-            Get Fn, P + 7, Chunk$
             If NA + N > Len(MP3$) Then MP3$ = MP3$ + Space$(N + 65536)
-            Mid$(MP3$, NA + 1, N) = Chunk$
+            Mid$(MP3$, NA + 1, N) = Mid$(Chunk$, 3, N)
             NA = NA + N
         End If
-        P = P + Sect * 512
     Next
-    K2X(h).NumFrames = I
-    If K2X(h).NumFrames < 1 Then Close Fn: K2_ERRMSG = "K2 video has no readable frames": Exit Function
 
-    K2_IXTOP = K2X(h).Ix0 + K2X(h).NumFrames + 1
     K2X(h).InUse = -1
     K2X(h).Fn = Fn
     K2X(h).Volume = 1
+    K2X(h).FrameIdx = -1
     K2X(h).Img = _NewImage(K2X(h).W, K2X(h).H, 32)
     If UBound(K2_PIX) < K2X(h).W * K2X(h).H - 1 Then ReDim K2_PIX(0 To K2X(h).W * K2X(h).H - 1) As _Unsigned Long
-    K2_BUF(h, 0) = String$(K2X(h).W * K2X(h).H, 0): K2_BUF(h, 1) = K2_BUF(h, 0)
-    K2_PAL(h, 0) = String$(1024, 0): K2_PAL(h, 1) = K2_PAL(h, 0)
     If NA > 0 Then
         K2X(h).SndH = _SndOpen(Left$(MP3$, NA), "memory")
         If K2X(h).SndH > 0 Then _SndVol K2X(h).SndH, 1 Else K2X(h).SndH = 0 ' no sound device / bad MP3: play silent
@@ -481,8 +447,6 @@ Sub K2_CLOSE_INT (h As Long)
     If K2X(h).SndH > 0 Then _SndStop K2X(h).SndH: _SndClose K2X(h).SndH
     If K2X(h).Img < -1 Then _FreeImage K2X(h).Img
     Close K2X(h).Fn
-    K2_BUF(h, 0) = "": K2_BUF(h, 1) = ""
-    K2_PAL(h, 0) = "": K2_PAL(h, 1) = ""
     K2X(h) = K2_BLANK
 End Sub
 
@@ -514,110 +478,36 @@ Sub K2_SEEK (h As Long, Secs As Double)
             _SndSetPos K2X(h).SndH, Secs
         End If
     End If
-    K2_GOTO_FRAME h, Fr
+    K2_SHOW h, Fr
 End Sub
 
-' Show frame Fr.  Change frames build on the two pictures before them, so this
-' decodes from the nearest place where both bitmaps were drawn in full.
-Sub K2_GOTO_FRAME (h As Long, Fr As Long)
-    Dim K As Long, S As Long, LaterFull As Integer, Full As Integer, T As Integer
-    If Fr < 0 Then Exit Sub
-    If Fr > K2X(h).FrameIdx And K2X(h).FrameIdx >= 0 And Fr - K2X(h).FrameIdx <= 2 Then
-        ' a step or two forward: just carry on
-        For K = K2X(h).FrameIdx + 1 To Fr: K2_DECODE h, K: Next
-        K2_RENDER h
-        Exit Sub
-    End If
-    S = 0: LaterFull = -1
-    For K = Fr To 0 Step -1
-        T = K2_TYP(K2X(h).Ix0 + K)
-        If T <> 3 Then
-            Full = (T < 2)
-            If Full And LaterFull Then S = K: Exit For
-            LaterFull = Full
-        End If
-    Next
-    K2X(h).Par = 0: K2X(h).Shown = -1: K2X(h).FrameIdx = S - 1
-    For K = S To Fr: K2_DECODE h, K: Next
-    K2_RENDER h
-End Sub
-
-' Decode record Fr into the hidden bitmap and flip (the K2 player's order)
-Sub K2_DECODE (h As Long, Fr As Long)
-    Dim T As Integer, N As Long, Sect As Long, P As _Integer64
-    Dim R$, Src$, B As Long, L As Long, X As Long, Y As Long, C As Long, Size As Long, Pb As Integer
-    K2X(h).FrameIdx = Fr
+' Show frame Fr: its palette and pixels into K2IMAGE, rows as the K2 shows them
+Sub K2_SHOW (h As Long, Fr As Long)
+    Dim B$, I As Long, D As Long, R As Long, Rows As Long, Lut(0 To 255) As _Unsigned Long
+    Dim mi As _MEM, mp As _MEM, P As _Integer64, W As Long, N As Long
     If Fr < 0 Or Fr >= K2X(h).NumFrames Then Exit Sub
-    T = K2_TYP(K2X(h).Ix0 + Fr)
-    If T = 3 Then Exit Sub ' repeat: the same picture stays on screen
-    If T = 2 And K2X(h).Shown < 0 Then Exit Sub ' a change frame with nothing to change
-    P = K2_OFS(K2X(h).Ix0 + Fr)
-    R$ = Space$(6)
-    Get K2X(h).Fn, P + 1, R$
-    Sect = Asc(R$, 4)
-    L = CVI(Mid$(R$, 5, 2)) And &HFFFF&
-    Size = K2X(h).W * K2X(h).H
-    Pb = K2X(h).Par
-    If T < 2 Then
-        ' a full picture brings its own palette
-        Src$ = Space$(1024)
-        Get K2X(h).Fn, P + 1536 + 1, Src$
-        K2_PAL(h, Pb) = Src$
-    End If
-    If L > (Sect - 5) * 512 Then L = (Sect - 5) * 512
-    Src$ = Space$(L)
-    If L > 0 Then Get K2X(h).Fn, P + 2560 + 1, Src$
-    If T = 0 Then
-        ' raw
-        If L >= Size Then K2_BUF(h, Pb) = Left$(Src$, Size) Else Mid$(K2_BUF(h, Pb), 1, L) = Src$
-    Else
-        X = 1: Y = 1
-        If T = 1 Then K2_BUF(h, Pb) = String$(Size, 0)
-        Do While X <= L And Y <= Size
-            C = Asc(Src$, X): X = X + 1
-            If C = 0 And T = 2 Then
-                If X + 1 > L Then Exit Do
-                Y = Y + (Asc(Src$, X) Or Asc(Src$, X + 1) * 256&): X = X + 2
-            ElseIf C >= 128 Then
-                B = C - 127
-                If X > L Then Exit Do
-                If Y + B - 1 > Size Then B = Size - Y + 1
-                Mid$(K2_BUF(h, Pb), Y, B) = String$(B, Asc(Src$, X))
-                X = X + 1: Y = Y + B
-            Else
-                B = C + 1
-                If X + B - 1 > L Then B = L - X + 1
-                If Y + B - 1 > Size Then B = Size - Y + 1
-                If B < 1 Then Exit Do
-                Mid$(K2_BUF(h, Pb), Y, B) = Mid$(Src$, X, B)
-                X = X + B: Y = Y + B
-            End If
-        Loop
-    End If
-    K2X(h).Shown = Pb
-    K2X(h).Par = 1 - Pb
-End Sub
-
-' The shown bitmap and its palette into K2IMAGE
-Sub K2_RENDER (h As Long)
-    Dim I As Long, N As Long, Sb As Integer, Lut(0 To 255) As _Unsigned Long
-    Dim mi As _MEM, mp As _MEM, Pal$, Buf$
-    Sb = K2X(h).Shown
-    If Sb < 0 Then Exit Sub
-    Pal$ = K2_PAL(h, Sb)
+    W = K2X(h).W: Rows = K2X(h).Rows
+    B$ = Space$(1024 + W * Rows)
+    P = K2_HDR_SIZE + Fr * (K2X(h).Sect * 512&&)
+    Get K2X(h).Fn, P + 1536 + 1, B$
     For I = 1 To 255
-        Lut(I) = _RGB32(Asc(Pal$, I * 4 + 3), Asc(Pal$, I * 4 + 2), Asc(Pal$, I * 4 + 1))
+        Lut(I) = _RGB32(Asc(B$, I * 4 + 3), Asc(B$, I * 4 + 2), Asc(B$, I * 4 + 1))
     Next
     Lut(0) = _RGB32(0, 0, 0) ' transparent on the K2: the black border shows through
-    N = K2X(h).W * K2X(h).H
-    Buf$ = K2_BUF(h, Sb)
-    For I = 0 To N - 1
-        K2_PIX(I) = Lut(Asc(Buf$, I + 1))
+    $Checking:Off
+    For D = 0 To K2X(h).H - 1
+        R = (D * Rows) \ K2X(h).H ' lo-res: three stored rows shown as four
+        N = 1024 + R * W + 1
+        For I = 0 To W - 1
+            K2_PIX(D * W + I) = Lut(Asc(B$, N + I))
+        Next
     Next
+    $Checking:On
     mi = _MemImage(K2X(h).Img)
     mp = _Mem(K2_PIX())
-    _MemCopy mp, mp.OFFSET, N * 4 To mi, mi.OFFSET
+    _MemCopy mp, mp.OFFSET, W * K2X(h).H * 4 To mi, mi.OFFSET
     _MemFree mp
     _MemFree mi
+    K2X(h).FrameIdx = Fr
     K2X(h).NewFrame = -1
 End Sub

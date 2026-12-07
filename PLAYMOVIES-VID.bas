@@ -14,9 +14,9 @@ $Embed:'./VIDPLAY-TEMPLATE.PRG','x16player'
 $Embed:'./PLAYSPV.EXE','dosplayer'
 $Embed:'./PLAYVSPV.EXE','vesaplayer'
 $Embed:'./TPLAY.EXE','tandyplayer'
-' the WildBits K2 video player templates (SprySloth, MIT, see LICENSE-K2PLAYER.txt)
+' the WildBits K2 video player template: SprySloth's MMU-window player (github.com/cmassat/wildbits-mmu-video-player),
+' built from TRYK2/K2PLAYER-MMU ("sh build-k2.sh template"); the name goes into its K2NAME64 slot
 $Embed:'./K2PLAY-TEMPLATE.PGZ','k2player'
-$Embed:'./K2PLAY-TEMPLATE-12.PGZ','k2player12'
 $Embed:'./AMIPLAY-TEMPLATE','amiplayer'
 ' the MEGA65 Juggle65 players (Tiwaz, MIT, see LICENSE-JUGGLE65.txt): Lossless and Cinema
 $Embed:'./JUGGLE65-PLAYER.PRG','m65player'

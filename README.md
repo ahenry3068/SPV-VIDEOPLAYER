@@ -18,9 +18,9 @@ PLAYMOVIES-VID [-PLAY] file [file ...]
 - Plays **SPV** videos of every type the Maker makes: X16 sprite and bitmap, high bandwidth,
   MS-DOS (13h, Mode X, 16 color, VESA 640 x 480 / 800 x 600), Amiga, and the desktop-only MJPG and WebP videos.
 - Plays **TVD** videos for the Tandy 1000 (160 x 150, 16 colours, `TVD-HANDLES.BM`).
-- Plays **WildBits K2** `.vid` videos (F256BMV3 / BMV2: 320 x 176 or 320 x 88, 256 colours, MP3 sound,
-  `K2-HANDLES.BM`), as made by the Maker's WildBits K2 output and SprySloth's `convert.py`
-  ([wildbits-video-player](https://github.com/cmassat/wildbits-video-player/tree/sd-25mhz-core), MIT, by SprySloth).
+- Plays **WildBits K2** `.vid` videos (F256BMV1: hi-res 320 x 176 at 12 fps or lo-res 320 x 132 at 15 fps,
+  255 colours, MP3 sound, `K2-HANDLES.BM`), as made by the Maker's WildBits K2 output and SprySloth's `convert.py`
+  ([wildbits-mmu-video-player](https://github.com/cmassat/wildbits-mmu-video-player), by SprySloth).
 - Plays **MEGA65 Juggle65** `.JGL` videos (320 x 200, 256 colours, Lossless or Cinema, PCM or ADPCM sound,
   `JGL-HANDLES.BM`), as made by the Maker's MEGA65 output and Tiwaz's `juggle65`
   ([Juggle65](https://github.com/TiwazM/Juggle65), MIT, by Tiwaz). SID tunes in a stream are not played.
@@ -36,8 +36,8 @@ PLAYMOVIES-VID [-PLAY] file [file ...]
   - Commander X16 SPV: `MOVIE.PRG`
   - MS-DOS VGA SPV (VTYPE 86/88): `PLAYSPV.EXE` + `MOVIE.BAT`; VESA SPV (VTYPE 87): `PLAYVSPV.EXE` + `MOVIE.BAT`
   - Tandy 1000 TVD: `TPLAY.EXE` + `MOVIE.BAT` (the MS-DOS and Tandy players need an 8.3 video name)
-  - WildBits K2 .vid: `MOVIE.pgz`, for the 25 MHz or the 12.5 MHz SD core (it asks); the K2 player is SprySloth's
-    ([wildbits-video-player](https://github.com/cmassat/wildbits-video-player/tree/sd-25mhz-core), MIT, see `LICENSE-K2PLAYER.txt`)
+  - WildBits K2 .vid: `MOVIE.pgz` (25 MHz SD core); the K2 player is SprySloth's MMU-window player
+    ([wildbits-mmu-video-player](https://github.com/cmassat/wildbits-mmu-video-player))
   - Amiga SPV (VTYPE 199): `MOVIE`, a Shell program (Kickstart 2.0+) that plays `MOVIE.SPV` from its own folder;
     the name must fit an Amiga disk (30 characters)
   - MEGA65 Juggle65 .JGL: `MOVIE.PRG`, Tiwaz's player (Lossless or Cinema, chosen by the video) with the video's

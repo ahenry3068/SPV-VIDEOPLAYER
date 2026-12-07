@@ -40,7 +40,7 @@ $IncludeOnce
 '
 '  VIDTYPE%(h&) returns VID_TYPE_SPV (1), VID_TYPE_VLC (2), VID_TYPE_TVD (3)
 '  (Tandy 1000 video, see TVD-HANDLES.BM) or VID_TYPE_K2 (4) (WildBits K2
-'  F256BMV3 .vid, see K2-HANDLES.BM) or VID_TYPE_JGL (5) (MEGA65 Juggle65
+'  F256BMV1 .vid, see K2-HANDLES.BM) or VID_TYPE_JGL (5) (MEGA65 Juggle65
 '  .JGL, see JGL-HANDLES.BM).
 '
 '  TIMER:  only SPV, TVD, K2 and JGL videos need ON TIMER.  Start it once in your main program
@@ -559,7 +559,7 @@ Sub VIDGETINFO (v As Long, Inf As VIDINFO)
         Inf.VType = K2VERSION(s)
         Inf.NumFrames = K2FRAMES(s)
         Inf.FrameW = K2WIDTH(s)
-        Inf.FrameH = K2HEIGHT(s)
+        Inf.FrameH = K2ROWS(s) ' stored rows (lo-res 132 is shown as 176)
         Inf.BPP = 8
         Inf.FPSByte = K2X(s).FPS
         Inf.FPSEncoded = K2FPS(s)
@@ -567,7 +567,7 @@ Sub VIDGETINFO (v As Long, Inf As VIDINFO)
         Inf.Length = K2LEN(s)
         Inf.Hint = K2HINT(s)
         Inf.PalBits = 24
-        Inf.FrameBufSize = K2WIDTH(s) * K2HEIGHT(s)
+        Inf.FrameBufSize = K2WIDTH(s) * K2ROWS(s)
         Inf.PalBufSize = 1024
         Inf.Channels = 2
         Inf.SampleRate = K2MP3RATE(s)
