@@ -32,6 +32,7 @@ Sub __UI_Click (id As Long)
         Case UrlCancel: PL_UrlClose
         Case UrlDel: PL_UrlForget
         Case InfoBtn, mnuInfo: PL_ToggleInfo
+        Case InfoPB: PL_InfoClick
         Case PlayBtn, mnuPlayPause: PL_PlayButton
         Case StopBtn, mnuStop: PL_Stop
         Case RewBtn: PL_SeekRel -10

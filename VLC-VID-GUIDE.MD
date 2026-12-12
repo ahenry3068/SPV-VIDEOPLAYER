@@ -1,17 +1,14 @@
 # VLC-HANDLES and VID-HANDLES Guide
 
-Two new include files that follow the same handle-based convention as `SPV-HANDLES.BM`:
+Two include files that follow the same handle-based convention as `SPV-HANDLES.BM`:
 
 | File | What it is |
 |---|---|
 | `VLC-HANDLES.BM` | Plays any standard video (MP4, MKV, AVI, WebM, MOV, streams) through libvlc 3.x. Commands are named `VLCOPEN`, `VLCPLAY`, `VLCVOL` and so on. |
-| `VID-HANDLES.BM` | Wrapper. `VIDOPEN` looks at the file and picks SPV or VLC; every other `VID...` command calls the right library. |
-| `qbvlc.h` | The C code behind the VLC library (Windows and Linux). **Updated**: replace your old copy. |
-| `VID-DEMO.BAS` | Example that plays either kind of video. |
+| `VID-HANDLES.BM` | Wrapper. `VIDOPEN` looks at the file and picks the library (SPV, Tandy TVD, WildBits K2, MEGA65 JGL or VLC); every other `VID...` command calls the right one. A program needs only the `VID...` commands. |
+| `qbvlc.h` | The C code behind the VLC library (Windows and Linux). |
+| `VID-DEMO.BAS` | Example that plays any of them (`VID-DEMO file`). |
 
-> **Status:** written without being able to compile or run it. The earlier `qbvlc` test build ran for you, and `qbvlc.h` is that same code plus two small additions. The BASIC layer on top of it is new and untested, so treat the first build as a test.
-
-`qbvlc.bi`, `qbvlc.bm` and `video_demo.bas` from the first version are replaced by `VLC-HANDLES.BM`. Do not include them together with the new files.
 
 ---
 
@@ -41,9 +38,9 @@ VIDCLOSEALL
 END
 ```
 
-Put the single `$INCLUDE` at the top. It pulls in both libraries. Do not also include `SPV-HANDLES.BM` or `VLC-HANDLES.BM`.
+Put the single `$INCLUDE` at the top. It pulls in all five libraries. Do not also include `VLC-HANDLES.BM`, `SPV-HANDLES.BM`, `TVD-HANDLES.BM`, `K2-HANDLES.BM` or `JGL-HANDLES.BM`.
 
-The two timer lines are only needed for SPV videos. They do no harm if you only ever play VLC videos.
+The two timer lines are needed for the retro formats (SPV, TVD, K2 and JGL). They do no harm if you only ever play VLC videos.
 
 ---
 
@@ -79,7 +76,16 @@ The VLC library and the wrapper have the same commands as SPV, with the prefix c
 | | (draw it yourself) | (draw it yourself) | `VIDPUT h&, x1, y1, x2, y2` |
 | | `SPVTICK` | `VLCTICK` (optional) | `VIDTICK` |
 
-Wrapper extras: `VIDTYPE%(h&)` returns `VID_TYPE_SPV` (1) or `VID_TYPE_VLC` (2). The constant `VID_TICK_SECONDS` equals `SPV_TICK_SECONDS`.
+Wrapper extras: `VIDTYPE%(h&)` returns `VID_TYPE_SPV` (1), `VID_TYPE_VLC` (2), `VID_TYPE_TVD` (3), `VID_TYPE_K2` (4) or `VID_TYPE_JGL` (5). The constant `VID_TICK_SECONDS` equals `SPV_TICK_SECONDS`.
+
+`VIDGETINFO h&, Info AS VIDINFO` fills a record describing the video: size, frames, frame rate, length, sound and so on. Its text fields describe it in words, for showing to a user; each is blank where the format has no such thing, so `_TRIM$` them before use:
+
+| Field | Holds |
+|---|---|
+| `Codec` | Picture coding: `JPEG` or `WebP` (compressed SPV), `F256BMV1` (K2), `Cinema` or `Lossless` (MEGA65) |
+| `Title` | The title stored in the file (MEGA65) |
+| `AudioDesc` | The sound in words, e.g. `22050 Hz ADPCM mono` (MEGA65) or `MP3 128 kbps, 48000 Hz` (K2) |
+| `TVStd` | `PAL` or `NTSC` when the file is made for one (MEGA65) |
 
 Behavior matches the SPV guide: `VIDOPEN` leaves the video stopped on its first frame; `VIDPLAY`/`VIDLOOP` start it; `VIDSTOP` rewinds; `VIDPLAY` after `VIDLOOP` turns looping off; a limit combined with a loop restarts at the start. `VIDOPEN` returns 0 on failure and `VIDERROR$` says why.
 
@@ -90,11 +96,11 @@ Behavior matches the SPV guide: `VIDOPEN` leaves the video stopped on its first 
 `VIDOPEN` checks the file, in this order:
 
 1. A name containing `://` (a URL) goes to VLC.
-2. A file whose first four bytes are `SPRV` goes to SPV.
-3. A name ending in `.SPV` goes to SPV even if the header check failed, so you get SPV's own error message ("Not an SPV video file").
+2. A file whose first four bytes are `SPRV` goes to SPV, `TVD1` to TVD, `F256` to K2 and `JUGL` to JGL.
+3. A name ending in `.SPV` or `.TVD` goes to that library even if the header check failed, so you get its own error message ("Not an SPV video file").
 4. Everything else goes to VLC.
 
-The wrapper hands out its own handle numbers (1 to 24), so an SPV handle and a VLC handle never collide.
+The wrapper hands out its own handle numbers (1 to `VID_MAX_VIDEOS`), so handles from different libraries never collide.
 
 ---
 
@@ -164,7 +170,7 @@ Use `VIDPUT` instead of `_PUTIMAGE , VIDIMAGE(v)`. Standard (VLC) videos are dra
 
 No linker flags and no VLC SDK. libvlc is loaded at run time.
 
-- Keep `qbvlc.h`, `VLC-HANDLES.BM`, `SPV-HANDLES.BM` and `VID-HANDLES.BM` in the same folder as your program.
+- Keep `qbvlc.h`, `VLC-HANDLES.BM`, `SPV-HANDLES.BM`, `SPV-ASPECT.BM`, `SPV-EXTRA.BM`, `TVD-HANDLES.BM`, `K2-HANDLES.BM`, `JGL-HANDLES.BM` and `VID-HANDLES.BM` in the same folder as your program.
 - **Windows:** install VLC 3.x. Its bitness must match QB64-PE. The library finds an installed VLC automatically, or you can put `libvlc.dll`, `libvlccore.dll` and the `plugins` folder next to your `.exe`.
 - **Linux:** the VLC runtime, for example `sudo apt install libvlc5 vlc-plugin-base`.
 - VLC 4.x is not supported.
@@ -174,7 +180,7 @@ No linker flags and no VLC SDK. libvlc is loaded at run time.
 
 ## 6. Rules to remember
 
-1. Start the timer before you play an SPV video. VLC videos do not need it.
+1. Start the timer before you play a retro video (SPV, TVD, K2, JGL). VLC videos do not need it.
 2. Pass `LONG` handles and `SINGLE` seconds/volume.
 3. Never `_FREEIMAGE` an image returned by `VIDIMAGE`.
 4. Don't use a handle after closing it.
@@ -189,7 +195,7 @@ No linker flags and no VLC SDK. libvlc is loaded at run time.
 
 **`Timed out waiting for the first video frame`.** The file has no video, or the network stream was too slow.
 
-**A compile error on `Declare Library`.** The VLC file contains the `Declare Library` block and must come first. If you include libraries by hand instead of using the wrapper, include `VLC-HANDLES.BM` before `SPV-HANDLES.BM`. Send me the exact message if it persists.
+**A compile error on `Declare Library`.** The VLC file contains the `Declare Library` block and must come first. If you include libraries by hand instead of using the wrapper, include `VLC-HANDLES.BM` before `SPV-HANDLES.BM`.
 
 **Looping or limits not working.** Make sure your loop calls `VIDIMAGE`, `VIDNEWFRAME` or `VIDPLAYING` every pass.
 

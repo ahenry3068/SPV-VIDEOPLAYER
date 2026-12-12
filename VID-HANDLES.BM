@@ -8,16 +8,17 @@ $IncludeOnce
 '
 '       first 4 bytes = "SPRV"  (or a .SPV name that failed that test)  -> SPV
 '       first 4 bytes = "TVD1"  (or a .TVD name that failed that test)  -> TVD
-'       first 4 bytes = "F256"  (WildBits K2 / F256 .vid)                 -> K2
-'       first 4 bytes = "JUGL"  (MEGA65 Juggle65 .JGL, by Tiwaz)            -> JGL
+'       first 4 bytes = "F256"  (WildBits K2 / F256 .vid)               -> K2
+'       first 4 bytes = "JUGL"  (MEGA65 Juggle65 .JGL, by Tiwaz)        -> JGL
 '       anything else, or a URL ("://")                                 -> VLC
 '
 '  Every other VID command remembers which library owns the handle and calls
-'  the matching SPV... or VLC... command.  Wrapper handles are their own
-'  numbers (1 to VID_MAX_VIDEOS), so an SPV handle and a VLC handle can never
-'  be confused.
+'  that library's matching command (SPV..., TVD..., K2..., JGL... or VLC...).
+'  Wrapper handles are their own numbers (1 to VID_MAX_VIDEOS), so handles from
+'  different libraries can never be confused.  A program needs only the VID
+'  commands below: it never has to call a library's own commands.
 '
-'  Same calling convention as both libraries (and _SNDOPEN / _SNDPLAY):
+'  Same calling convention as the libraries (and _SNDOPEN / _SNDPLAY):
 '
 '  h& = VIDOPEN(file$)      VIDPLAY h&        VIDLOOP h&       VIDPAUSE h&
 '  VIDSTOP h&               VIDPLAYING(h&)    VIDPAUSED(h&)    VIDLEN#(h&)
@@ -35,7 +36,10 @@ $IncludeOnce
 '                                  centered) onto the current _DEST.  Use this
 '                                  instead of _PUTIMAGE , VIDIMAGE(h&)
 '
-'  VIDGETINFO h&, Info AS VIDINFO   fills a record describing the video
+'  VIDGETINFO h&, Info AS VIDINFO   fills a record describing the video.  Its
+'                                  text fields Codec, Title, AudioDesc and TVStd
+'                                  describe it in words (blank where the format
+'                                  has no such thing); _TRIM$ them to show them
 '  VIDSETFPS h&, fps#  VIDNOMFPS#(h&)   SPV only: change / read the frame rate
 '
 '  VIDTYPE%(h&) returns VID_TYPE_SPV (1), VID_TYPE_VLC (2), VID_TYPE_TVD (3)
@@ -50,9 +54,10 @@ $IncludeOnce
 '       ON TIMER(T1, VID_TICK_SECONDS) VIDTICK
 '       TIMER(T1) ON
 '
-'  Include this file ONCE, at the top of your program.  It includes the two
-'  libraries itself (VLC first, because it contains a DECLARE LIBRARY block).
-'  Do not also include SPV-HANDLES.BM or VLC-HANDLES.BM by hand.
+'  Include this file ONCE, at the top of your program.  It includes the five
+'  libraries itself (VLC first, because it contains a DECLARE LIBRARY block),
+'  with SPV-ASPECT.BM and SPV-EXTRA.BM.  Do not also include VLC-HANDLES.BM,
+'  SPV-HANDLES.BM, TVD-HANDLES.BM, K2-HANDLES.BM or JGL-HANDLES.BM by hand.
 '=============================================================================
 
 '$INCLUDE:'VLC-HANDLES.BM'
@@ -109,6 +114,11 @@ Type VIDINFO
     RateFromFPS As Integer
     VeraRate As Integer
     Kbps As Long ' K2: the MP3's bit rate
+    ' plain text for showing the video to a user; blank where the format has no such thing
+    Codec As String * 16 ' picture coding (MEGA65 "Cinema" / "Lossless", K2 "F256BMV1", SPV "JPEG" / "WebP" frames)
+    Title As String * 32 ' the title stored in the file (MEGA65)
+    AudioDesc As String * 64 ' the sound, in words (MEGA65, K2)
+    TVStd As String * 4 ' "PAL" or "NTSC" when the file is made for one (MEGA65)
 End Type
 
 Dim Shared VIDX(1 To VID_MAX_VIDEOS) As VIDH_SLOT
@@ -516,6 +526,9 @@ Sub VIDGETINFO (v As Long, Inf As VIDINFO)
         Inf.Hint = SPVHINT(s)
         If Inf.Hint = "" Then Inf.Hint = " "
         Inf.IsMJPG = SPVX(s).IsMJPG
+        If SPVX(s).IsMJPG Then
+            If Left$(SPVX(s).Hdr.EXTRA, 1) = "W" Then Inf.Codec = "WebP" Else Inf.Codec = "JPEG"
+        End If
         Inf.IsSprite = SPVX(s).IsSprite
         Inf.IsVGA = SPVX(s).IsVGA
         Inf.IsPadded = SPVX(s).Padded
@@ -573,7 +586,13 @@ Sub VIDGETINFO (v As Long, Inf As VIDINFO)
         Inf.SampleRate = K2MP3RATE(s)
         Inf.AudioFileSize = K2X(s).MP3Bytes
         Inf.Kbps = K2KBPS(s)
+        Inf.Codec = "F256BMV1"
+        Inf.AudioDesc = "MP3 " + _Trim$(Str$(K2KBPS(s))) + " kbps, " + _Trim$(Str$(K2MP3RATE(s))) + " Hz"
     ElseIf VIDX(v).Lib = VID_TYPE_JGL Then
+        Inf.Codec = JGLCODEC$(s)
+        Inf.Title = JGLTITLE$(s)
+        Inf.AudioDesc = JGLSOUND$(s)
+        If JGLPAL(s) Then Inf.TVStd = "PAL" Else Inf.TVStd = "NTSC"
         Inf.VType = JGLVERSION(s)
         Inf.NumFrames = JGLFRAMES(s)
         Inf.FrameW = 320

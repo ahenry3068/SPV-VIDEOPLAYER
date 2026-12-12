@@ -43,10 +43,11 @@ PLAYMOVIES-VID [-PLAY] file [file ...]
   - MEGA65 Juggle65 .JGL: `MOVIE.PRG`, Tiwaz's player (Lossless or Cinema, chosen by the video) with the video's
     name in it, exactly as `juggle65` writes it (plain ASCII name, up to 62 characters; see `LICENSE-JUGGLE65.txt`)
 - Keys: Space play/pause, Left/Right seek, Up/Down volume, M mute, F full screen, Z zoom,
-  I information, O open, PgUp/PgDn previous/next, U/D/R frame rate up/down/reset (SPV), Esc leaves full screen, stops, and quits.
+  I information (I again, Esc, the Video button or a click on the playing picture goes back to the full picture), O open, PgUp/PgDn previous/next, U/D/R frame rate up/down/reset (SPV), Esc leaves full screen, stops, and quits.
 
-The player's SPV, VLC and combined library code (`SPV-HANDLES.BM`, `VLC-HANDLES.BM`,
-`VID-HANDLES.BM`) is handle-based and can be included in your own QB64-PE programs.
+The player's library code (`VID-HANDLES.BM` and the SPV, TVD, K2, JGL and VLC libraries it
+includes) is handle-based and can be included in your own QB64-PE programs. The player itself
+uses only the `VID...` commands, so it works as an example for every format.
 See `SPVHANDLES.MD` and `VLC-VID-GUIDE.MD`. VLC is loaded at run time, so no VLC SDK is needed.
 
 ## Requirements

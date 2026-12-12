@@ -515,8 +515,8 @@ Sub PL_BuildInfo
         PL_Row "MP3 bytes", PL_Commas(PINFO.AudioFileSize)
         If STD_FILE_SIZE > 0 Then PL_Row "File size", PL_Commas(STD_FILE_SIZE) + " bytes"
     ElseIf PINFO.Lib = VID_TYPE_JGL Then
-        PL_Row "Type", "JGL   MEGA65 Juggle65 video, format " + _Trim$(Str$(PINFO.VType)) + "  (" + JGLCODEC$(VIDX(PV).H) + ")"
-        If JGLTITLE$(VIDX(PV).H) <> "" Then PL_Row "Title", JGLTITLE$(VIDX(PV).H)
+        PL_Row "Type", "JGL   MEGA65 Juggle65 video, format " + _Trim$(Str$(PINFO.VType)) + "  (" + _Trim$(PINFO.Codec) + ")"
+        If _Trim$(PINFO.Title) <> "" Then PL_Row "Title", _Trim$(PINFO.Title)
         PL_Row "Play length", PL_TimeStr(PINFO.Length)
         If USE_BOOKMARK Then
             PL_Row "Bookmark", PL_TimeStr(BOOKMARK_SECS)
@@ -524,14 +524,14 @@ Sub PL_BuildInfo
         End If
         PL_Blank
         T$ = Left$(_Trim$(Str$(PINFO.FPSTrue)), 6)
-        If JGLPAL(VIDX(PV).H) Then T$ = T$ + "  (PAL)" Else T$ = T$ + "  (NTSC)"
+        T$ = T$ + "  (" + _Trim$(PINFO.TVStd) + ")"
         PL_Row "FPS", T$
         PL_Row "Frames", PL_Commas(PINFO.NumFrames)
         PL_Blank
         PL_Row "Frame resolution", "320 x 200, 256 colours (a palette per scene)"
         PL_Row "Aspect ratio", "16:10"
         PL_Blank
-        PL_Row "Audio", JGLSOUND$(VIDX(PV).H)
+        PL_Row "Audio", _Trim$(PINFO.AudioDesc)
         If STD_FILE_SIZE > 0 Then PL_Row "File size", PL_Commas(STD_FILE_SIZE) + " bytes"
     Else
         T$ = UCase$(Mid$(GetFileExt(VIDEO_FILE$), 2))
@@ -579,6 +579,7 @@ Sub PL_DrawInfo
     Dim tw As Long, th As Long, tx As Long, ty As Long, vx As Long, avail As Long, nl As Integer
     Dim Wr(1 To 12) As String, full As Integer, showThumb As Integer
     Dim maxR As Long, ax1 As Long, ax2 As Long, ay1 As Long, ay2 As Long, aw As Long, ah As Long, seenType As Integer
+    Dim hint$
     If Not PL_INFOVIEW Or Control(InfoPB).Hidden Then Exit Sub
     PL_EnsureCanvas InfoPB
     If Control(InfoPB).HelperCanvas >= -1 Then Exit Sub
@@ -644,6 +645,12 @@ Sub PL_DrawInfo
                 PL_THW = tw: PL_THH = th
                 PL_THX = ax1 + (aw - tw) \ 2
                 PL_THY = ay1 + (ah - th) \ 2
+                ' under the picture, when there is room: how to get back to the full picture
+                hint$ = "Click the picture or press I for the full picture"
+                If PL_THY + PL_THH + 6 + ch <= _Height And Len(hint$) * cw <= aw Then
+                    Color _RGB32(150, 150, 160)
+                    _PrintString (ax1 + (aw - Len(hint$) * cw) \ 2, PL_THY + PL_THH + 6), hint$
+                End If
             End If
             PL_THSHOW = showThumb
         End If
@@ -1413,12 +1420,12 @@ Sub PL_WritePRG
                 _MessageBox "MEGA65 file name", "The Juggle65 player opens plain ASCII names of up to 62 characters:" + Chr$(13) + N$ + Chr$(13) + Chr$(13) + "Rename the video first.", "warning"
                 Exit Sub
             End If
-            If JGLCODEC$(VIDX(PV).H) = "Cinema" Then M$ = _Embedded$("m65playercb") Else M$ = _Embedded$("m65player")
+            If _Trim$(PINFO.Codec) = "Cinema" Then M$ = _Embedded$("m65playercb") Else M$ = _Embedded$("m65player")
             I = InStr(M$, "VIDEO.JGL")
             If I = 0 Then _MessageBox "MEGA65 player", "The Juggle65 player has no name field.", "error": Exit Sub
             Mid$(M$, I, 64) = T$ + String$(64 - Len(T$), 0)
             _WriteFile D$ + UCase$(B$) + ".PRG", M$
-            M$ = UCase$(B$) + ".PRG  (MEGA65 Juggle65 player, " + JGLCODEC$(VIDX(PV).H) + ") was written next to the video." + Chr$(13) + "Copy both to the SD card; Juggle65's JUGGLE65.D81 menu disk plays it too."
+            M$ = UCase$(B$) + ".PRG  (MEGA65 Juggle65 player, " + _Trim$(PINFO.Codec) + ") was written next to the video." + Chr$(13) + "Copy both to the SD card; Juggle65's JUGGLE65.D81 menu disk plays it too."
     End Select
     _MessageBox "Player written", M$, "info"
 End Sub
@@ -1624,6 +1631,17 @@ Sub PL_EndOfVideo
     If PL_FS Then PL_ToggleFS
     PL_UpdateUI
     PL_Cap TimeLB, PL_TimeStr(VIDLEN(PV))
+End Sub
+
+' a click on the picture in the Information screen: back to the full picture (while it plays or
+' is paused), or play it (when it is stopped)
+Sub PL_InfoClick
+    Dim mx As Long, my As Long
+    If Not VIDEO_OPEN Or Not PL_INFOVIEW Or Not PL_THSHOW Then Exit Sub
+    mx = __UI_MouseLeft - Control(InfoPB).Left
+    my = __UI_MouseTop - Control(InfoPB).Top
+    If mx < PL_THX Or mx >= PL_THX + PL_THW Or my < PL_THY Or my >= PL_THY + PL_THH Then Exit Sub
+    If PL_STATE = 0 Then PL_Play Else PL_ToggleInfo
 End Sub
 
 Sub PL_ToggleInfo
