@@ -729,6 +729,8 @@ Sub PL_SaveBookmark
     If PV_IS_SPV Then BV = CURRENT_FRAME Else BV = CURRENT_SECS
     If BV < 1 Then Exit Sub
     MF$ = BOOKMARK_FILE$
+    ' no bookmark where the video's folder cannot be written (it would stop the program)
+    If Not PL_CanWrite(MF$) Then Exit Sub
     If _FileExists(MF$) Then Kill MF$
     Open MF$ For Binary As #11
     If MRK_STYLE Then
@@ -740,7 +742,9 @@ Sub PL_SaveBookmark
         ' an earlier PLAYMOVIES-VID's .MARK of this video is replaced by the .MRK
         MF$ = OLD_BOOKMARK_FILE$
         If MF$ <> "" Then
-            If _FileExists(MF$) Then Kill MF$
+            If _FileExists(MF$) Then
+                If PL_CanWrite(MF$) Then Kill MF$
+            End If
         End If
     Else
         DoubleToC64Float BV
@@ -1358,6 +1362,12 @@ Sub PL_WritePRG
     D$ = GetFilePath(VIDEO_FILE$)
     B$ = GetFileName(VIDEO_FILE$)
     N$ = B$ + GetFileExt(VIDEO_FILE$)
+    ' the player goes next to the video: that folder must be writable
+    If Not PL_CanWrite(D$ + "PLAYMOVIES-VID.TMP") Then
+        _MessageBox "Write player", "The player cannot be written: the video's folder cannot be written to.", "warning"
+        Exit Sub
+    End If
+    Kill D$ + "PLAYMOVIES-VID.TMP"
     Select Case P
         Case PL_PLAT_X16
             WriteX16Player

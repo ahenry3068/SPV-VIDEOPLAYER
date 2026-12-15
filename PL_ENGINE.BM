@@ -330,14 +330,30 @@ Function OLD_BOOKMARK_FILE$
     If PV_IS_SPV Then OLD_BOOKMARK_FILE = GetFilePath(VIDEO_FILE$) + GetFileName(VIDEO_FILE$) + ".MARK" Else OLD_BOOKMARK_FILE = VIDEO_FILE$ + ".MARK"
 End Function
 
+' TRUE when F$ can be written: the video's folder may be read only (a CD, a mounted card or
+' image, someone else's folder).  OPEN would stop the program with "Bad file name" there.
+' Opening for append creates F$ when it is missing, as the bookmark is about to be written anyway.
+Function PL_CanWrite% (F$)
+    Dim h As _Offset
+    PL_CanWrite = _FALSE
+    If Len(F$) = 0 Then Exit Function
+    h = PL_fopen(F$ + Chr$(0), "ab" + Chr$(0))
+    If h = 0 Then Exit Function
+    If PL_fclose(h) = 0 Then PL_CanWrite = _TRUE
+End Function
+
 Sub REMOVE_BOOKMARK_FILE
     Dim MFILE$
     If PL_IsURL(VIDEO_FILE$) Then Exit Sub
     MFILE$ = BOOKMARK_FILE$
-    If _FileExists(MFILE$) Then Kill MFILE$
+    If _FileExists(MFILE$) Then
+        If PL_CanWrite(MFILE$) Then Kill MFILE$
+    End If
     MFILE$ = OLD_BOOKMARK_FILE$
     If MFILE$ <> "" Then
-        If _FileExists(MFILE$) Then Kill MFILE$
+        If _FileExists(MFILE$) Then
+            If PL_CanWrite(MFILE$) Then Kill MFILE$
+        End If
     End If
 End Sub
 
@@ -360,12 +376,12 @@ Sub CHECK_VIDEO_BOOKMARK
     End If
     If Not _FileExists(MFILE$) Then Exit Sub
 
-    Open MFILE$ For Binary As #10
+    Open MFILE$ For Binary Access Read As #10 ' read only: the folder may not be writable
     If MRK Then
         ' NAME.MRK: a 4 byte little endian frame number
         If LOF(10) < 4 Then
             Close 10
-            Kill MFILE$
+            If PL_CanWrite(MFILE$) Then Kill MFILE$
             Exit Sub
         End If
         Get #10, , MV
@@ -375,7 +391,7 @@ Sub CHECK_VIDEO_BOOKMARK
     Else
         If LOF(10) < 5 Then
             Close 10
-            Kill MFILE$
+            If PL_CanWrite(MFILE$) Then Kill MFILE$
             Exit Sub
         End If
         Get #10, , CBM_FLOAT_FRAME()
@@ -390,7 +406,7 @@ Sub CHECK_VIDEO_BOOKMARK
         Bad = (BM < 1) Or (BM > PINFO.Length - 1)
     End If
     If Bad Then
-        Kill MFILE$
+        If PL_CanWrite(MFILE$) Then Kill MFILE$
         Exit Sub
     End If
 

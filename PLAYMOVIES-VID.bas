@@ -32,6 +32,12 @@ If AppIcon < -1 Then _Icon AppIcon
 ': Controls' IDs ------------------------------------------------------------------
 '$Include:'PL_IDS.BI'
 
+': C's fopen / fclose, to find out whether a file can be written without a QB64 error (PL_CanWrite)
+Declare CustomType Library
+    Function PL_fopen%& Alias "fopen" (path As String, mode As String)
+    Function PL_fclose& Alias "fclose" (ByVal f As _Offset)
+End Declare
+
 ': The video libraries (must be first: they hold a DECLARE LIBRARY block) ----------
 '$Include:'VID-HANDLES.BM'
 '$Include:'FILEPATHS.BM'
