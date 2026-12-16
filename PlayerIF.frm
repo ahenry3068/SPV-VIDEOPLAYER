@@ -58,27 +58,17 @@ SUB __UI_LoadForm
     SetCaption __UI_NewID, "Stop"
     Control(__UI_NewID).HasBorder = False
 
-    __UI_NewID = __UI_NewControl(__UI_Type_MenuItem, "mnuRew", 230, 21, 0, 46, __UI_GetID("mnuPlay"))
-    __UI_RegisterResult = 0
-    SetCaption __UI_NewID, "Rewind (4 s)"
-    Control(__UI_NewID).HasBorder = False
-
-    __UI_NewID = __UI_NewControl(__UI_Type_MenuItem, "mnuFF", 230, 21, 0, 67, __UI_GetID("mnuPlay"))
-    __UI_RegisterResult = 0
-    SetCaption __UI_NewID, "Fast forward (4 s)"
-    Control(__UI_NewID).HasBorder = False
-
-    __UI_NewID = __UI_NewControl(__UI_Type_MenuItem, "mnuPrev", 230, 21, 0, 88, __UI_GetID("mnuPlay"))
+    __UI_NewID = __UI_NewControl(__UI_Type_MenuItem, "mnuPrev", 230, 21, 0, 46, __UI_GetID("mnuPlay"))
     __UI_RegisterResult = 0
     SetCaption __UI_NewID, "Previous video"
     Control(__UI_NewID).HasBorder = False
 
-    __UI_NewID = __UI_NewControl(__UI_Type_MenuItem, "mnuNext", 230, 21, 0, 109, __UI_GetID("mnuPlay"))
+    __UI_NewID = __UI_NewControl(__UI_Type_MenuItem, "mnuNext", 230, 21, 0, 67, __UI_GetID("mnuPlay"))
     __UI_RegisterResult = 0
     SetCaption __UI_NewID, "Next video"
     Control(__UI_NewID).HasBorder = False
 
-    __UI_NewID = __UI_NewControl(__UI_Type_MenuItem, "mnuLoop", 230, 21, 0, 130, __UI_GetID("mnuPlay"))
+    __UI_NewID = __UI_NewControl(__UI_Type_MenuItem, "mnuLoop", 230, 21, 0, 88, __UI_GetID("mnuPlay"))
     __UI_RegisterResult = 0
     SetCaption __UI_NewID, "Loop: off"
     Control(__UI_NewID).HasBorder = False
@@ -307,8 +297,6 @@ SUB __UI_AssignIDs
     mnuPlay = __UI_GetID("mnuPlay")
     mnuPlayPause = __UI_GetID("mnuPlayPause")
     mnuStop = __UI_GetID("mnuStop")
-    mnuRew = __UI_GetID("mnuRew")
-    mnuFF = __UI_GetID("mnuFF")
     mnuPrev = __UI_GetID("mnuPrev")
     mnuNext = __UI_GetID("mnuNext")
     mnuLoop = __UI_GetID("mnuLoop")

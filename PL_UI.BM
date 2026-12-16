@@ -689,7 +689,7 @@ Sub PL_UpdateUI
     PL_En PrevBtn, (MULTI_PLAY And PL_LISTPOS > 0)
     PL_En NextBtn, (MULTI_PLAY And PL_LISTPOS < VIDEO_FILE_COUNT - 1)
     PL_En InfoBtn, hv
-    PL_En mnuPlayPause, hv: PL_En mnuStop, hv: PL_En mnuRew, hv: PL_En mnuFF, hv
+    PL_En mnuPlayPause, hv: PL_En mnuStop, hv
     PL_En mnuPrev, (MULTI_PLAY And PL_LISTPOS > 0)
     PL_En mnuNext, (MULTI_PLAY And PL_LISTPOS < VIDEO_FILE_COUNT - 1)
     PL_En mnuInfo, hv: PL_En mnuZoom, hv

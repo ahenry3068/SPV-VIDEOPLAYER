@@ -37,8 +37,6 @@ Sub __UI_Click (id As Long)
         Case StopBtn, mnuStop: PL_Stop
         Case RewBtn: PL_SeekRel -10
         Case FFBtn: PL_SeekRel 10
-        Case mnuRew: PL_SeekRel -4
-        Case mnuFF: PL_SeekRel 4
         Case PrevBtn, mnuPrev: PL_NextPrev -1
         Case NextBtn, mnuNext: PL_NextPrev 1
         Case MuteBtn, mnuMute: PL_Mute
