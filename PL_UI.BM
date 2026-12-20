@@ -725,7 +725,7 @@ Sub PL_UpdateUI
 End Sub
 
 Sub PL_SetTitle
-    If Not VIDEO_OPEN Then SetCaption PlayerIF, "X16 Movie Player": Exit Sub
+    If Not VIDEO_OPEN Then SetCaption PlayerIF, "Retro Player": Exit Sub
     If MULTI_PLAY Then
         SetCaption PlayerIF, PL_TitleHead$ + _Trim$(Str$(PL_LISTPOS + 1)) + " of " + _Trim$(Str$(VIDEO_FILE_COUNT)) + ":  " + PL_CapName$(CURRENT_VIDEO_FILE$)
     Else
@@ -1750,6 +1750,9 @@ Sub PL_Startup
     If _CommandCount > 0 Then PL_ParseCommandLine
     ' no file on the command line: offer the file dialog. Cancel just leaves the empty player open.
     If Not VIDEO_OPEN Then
+        ' InForm puts the form caption on the window only at its first screen update,
+        ' which comes after this dialog: set the title now, or the window says "InForm"
+        _Title "Retro Player"
         If _CommandCount = 0 Then PL_OpenDialog
     End If
 End Sub

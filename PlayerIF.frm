@@ -7,7 +7,7 @@ SUB __UI_LoadForm
     __UI_NewID = __UI_NewControl(__UI_Type_Form, "PlayerIF", 960, 620, 0, 0, 0)
     __UI_RegisterResult = 0
     SetTheme "light"
-    SetCaption __UI_NewID, "X16 Movie Player"
+    SetCaption __UI_NewID, "Retro Player"
     Control(__UI_NewID).Font = SetFont("segoeui.ttf?arial.ttf?Arial.ttf?Helvetica.ttc?Geneva.ttf?truetype/liberation/LiberationSans-Regular.ttf?TTF/arial.ttf?InForm/resources/NotoMono-Regular.ttf?cour.ttf?Courier.ttc", 12)
     Control(__UI_NewID).CenteredWindow = True
     Control(__UI_NewID).CanResize = True
