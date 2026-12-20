@@ -29,7 +29,7 @@ Dim Shared PL_EXTRA2 As Integer
 Dim Shared PL_EXTRAFILE$
 Const PL_URL_MAX = 50
 
-Dim Shared PL_URLS(1 To PL_URL_MAX) As String ' saved URLs (the full address passed to VIDOPEN)
+Dim Shared PL_URLS(1 To PL_URL_MAX) As String ' saved URLs (the full address passed to PLVOPEN)
 Dim Shared PL_TITLES(1 To PL_URL_MAX) As String ' short titles ("" = show the URL)
 Dim Shared PL_URLCNT As Integer
 Dim Shared PL_TITLEURL$ ' URL whose short title goes in the title bar ...
@@ -175,7 +175,8 @@ Sub PL_About
     M$ = M$ + "Version " + PL_VERSION$ + NL$ + NL$
     M$ = M$ + "Plays the videos the X16 Movie Maker makes:" + NL$
     M$ = M$ + "SPV (Commander X16, MS-DOS, Amiga, desktop), Tandy 1000 TVD," + NL$
-    M$ = M$ + "WildBits K2 .vid and MEGA65 Juggle65 .JGL, and ordinary video" + NL$
+    M$ = M$ + "WildBits K2 .vid, MEGA65 Juggle65 .JGL, MiSTer R88MOVIE .DAT," + NL$
+    M$ = M$ + "and ordinary video" + NL$
     M$ = M$ + "files through VLC." + NL$ + NL$
     M$ = M$ + "AUTHOR: Anthony W. Henry" + NL$
     M$ = M$ + "        (c) 2026" + NL$ + NL$
@@ -267,7 +268,7 @@ Sub PL_PutVideo (X1 As Long, Y1 As Long, X2 As Long, Y2 As Long)
     Dim A As Double
     If PV = 0 Then Exit Sub
     If PV_IS_SPV Then
-        Img = VIDIMAGE(PV)
+        Img = PLVIMAGE(PV)
         If Img >= -1 Then Exit Sub
         ' the whole picture, in a box of the video's own shape
         bw = X2 - X1 + 1: bh = Y2 - Y1 + 1
@@ -281,7 +282,7 @@ Sub PL_PutVideo (X1 As Long, Y1 As Long, X2 As Long, Y2 As Long)
         by = Y1 + ((Y2 - Y1 + 1) - bh) \ 2
         _PutImage (bx, by)-(bx + bw - 1, by + bh - 1), Img, _Dest, , _Smooth
     Else
-        VIDPUT PV, X1, Y1, X2, Y2
+        PLVPUT PV, X1, Y1, X2, Y2
     End If
 End Sub
 
@@ -513,6 +514,26 @@ Sub PL_BuildInfo
         PL_Row "Audio", T$
         If PINFO.SampleRate > 0 Then PL_Row "Sample rate", PL_Commas(PINFO.SampleRate) + " Hz"
         PL_Row "MP3 bytes", PL_Commas(PINFO.AudioFileSize)
+        If STD_FILE_SIZE > 0 Then PL_Row "File size", PL_Commas(STD_FILE_SIZE) + " bytes"
+    ElseIf PINFO.Lib = VID_TYPE_R88 Then
+        PL_Row "Type", "R88MOVIE   MiSTer video (MiSTeRocket core)"
+        If _Trim$(PINFO.Title) <> "" Then PL_Row "Title", _Trim$(PINFO.Title)
+        PL_Row "Play length", PL_TimeStr(PINFO.Length)
+        If USE_BOOKMARK Then
+            PL_Row "Bookmark", PL_TimeStr(BOOKMARK_SECS)
+            PL_Row "Remaining", PL_TimeStr(PINFO.Length - BOOKMARK_SECS)
+        End If
+        PL_Blank
+        PL_Row "FPS", Left$(_Trim$(Str$(PINFO.FPSTrue)), 6)
+        PL_Row "Frames", PL_Commas(PINFO.NumFrames)
+        PL_Blank
+        T$ = ""
+        If PINFO.FrameH < 240 Then T$ = "  (letterboxed on the 320 x 240 screen)"
+        PL_Row "Frame resolution", _Trim$(Str$(PINFO.FrameW)) + " x " + _Trim$(Str$(PINFO.FrameH)) + ", 255 colours (24 bit palette)" + T$
+        PL_Row "Aspect ratio", Left$(_Trim$(Str$(PLAY_AR)), 5) + " : 1  (square pixels)"
+        PL_Row "Frame size", PL_Commas(PINFO.FrameBufSize) + " bytes"
+        PL_Blank
+        PL_Row "Audio", _Trim$(PINFO.AudioDesc)
         If STD_FILE_SIZE > 0 Then PL_Row "File size", PL_Commas(STD_FILE_SIZE) + " bytes"
     ElseIf PINFO.Lib = VID_TYPE_JGL Then
         PL_Row "Type", "JGL   MEGA65 Juggle65 video, format " + _Trim$(Str$(PINFO.VType)) + "  (" + _Trim$(PINFO.Codec) + ")"
@@ -759,7 +780,7 @@ End Sub
 Sub PL_Close
     If PV <> 0 Then
         PL_SaveBookmark
-        VIDCLOSE PV
+        PLVCLOSE PV
         PV = 0
     End If
     VIDEO_OPEN = _FALSE
@@ -779,21 +800,21 @@ Sub PL_PrimeFrame
     End If
     If PV_IS_SPV Then
         ' an SPV seek already draws the frame it lands on, so one seek is all that is needed
-        VIDSETPOS PV, Target
+        PLVSETPOS PV, Target
         PL_NEEDDRAW = _TRUE
         Exit Sub
     End If
-    VIDVOL PV, 0
-    VIDSETPOS PV, Target
-    Dummy = VIDNEWFRAME(PV) ' throw away any picture left over from before
-    VIDPLAY PV
+    PLVVOL PV, 0
+    PLVSETPOS PV, Target
+    Dummy = PLVNEWFRAME(PV) ' throw away any picture left over from before
+    PLVPLAY PV
     T = Timer
     Do
         _Delay .02
         If Timer < T Then T = Timer
-    Loop Until (VIDNEWFRAME(PV) And Timer - T > .06) Or Timer - T > 1.2
-    VIDPAUSE PV
-    VIDSETPOS PV, 0
+    Loop Until (PLVNEWFRAME(PV) And Timer - T > .06) Or Timer - T > 1.2
+    PLVPAUSE PV
+    PLVSETPOS PV, 0
     APPLY_VOLUME
     PL_NEEDDRAW = _TRUE
 End Sub
@@ -825,18 +846,18 @@ Sub PL_Play
     PL_ApplyView
     If PL_STATE = 1 Then PL_UpdateUI: Exit Sub
     If PL_STATE = 2 Then
-        If VIDEO_LOOP_ON Then VIDLOOP PV Else VIDPLAY PV
+        If VIDEO_LOOP_ON Then PLVLOOP PV Else PLVPLAY PV
     Else
         If PL_FINISHED Then
-            VIDSETPOS PV, 0
+            PLVSETPOS PV, 0
             PL_FINISHED = _FALSE
         ElseIf USE_BOOKMARK Then
             If PV_IS_SPV Then SeekTo = (BOOKMARKED_FRAME + .5) / TRUE_FPS Else SeekTo = BOOKMARK_SECS
             USE_BOOKMARK = _FALSE
-            VIDSETPOS PV, SeekTo
+            PLVSETPOS PV, SeekTo
         End If
         APPLY_VOLUME
-        If VIDEO_LOOP_ON Then VIDLOOP PV Else VIDPLAY PV
+        If VIDEO_LOOP_ON Then PLVLOOP PV Else PLVPLAY PV
     End If
     PL_STATE = 1
     PL_T0 = Timer
@@ -846,7 +867,7 @@ End Sub
 
 Sub PL_Pause
     If PL_STATE <> 1 Then Exit Sub
-    VIDPAUSE PV
+    PLVPAUSE PV
     PL_STATE = 2
     PL_NEEDDRAW = _TRUE
     PL_UpdateUI
@@ -873,8 +894,8 @@ Sub PL_Stop
     If Not VIDEO_OPEN Then Exit Sub
     If PL_STATE <> 0 Then
         PL_SaveBookmark
-        VIDPAUSE PV
-        VIDSETPOS PV, 0
+        PLVPAUSE PV
+        PLVSETPOS PV, 0
         PL_STATE = 0
         CHECK_VIDEO_BOOKMARK
         PL_PrimeFrame
@@ -888,13 +909,13 @@ End Sub
 Sub PL_SeekRel (Delta As Double)
     Dim CurPos As Double, VLen As Double, S As Double
     If Not VIDEO_OPEN Then Exit Sub
-    CurPos = VIDGETPOS(PV)
-    VLen = VIDLEN(PV)
+    CurPos = PLVGETPOS(PV)
+    VLen = PLVLEN(PV)
     S = CurPos + Delta
     If S < 0 Then S = 0
     If S > VLen - 2 Then S = VLen - 2
     If S < 0 Then S = 0
-    VIDSETPOS PV, S
+    PLVSETPOS PV, S
     PL_NEEDDRAW = _TRUE
 End Sub
 
@@ -976,7 +997,7 @@ End Sub
 
 Sub PL_OpenDialog
     Dim F$, Filt$
-    Filt$ = "*.SPV|*.spv|*.TVD|*.tvd|*.VID|*.vid|*.JGL|*.jgl|*.MP4|*.mp4|*.MKV|*.mkv|*.AVI|*.avi|*.MOV|*.mov|*.WEBM|*.webm|*.M4V|*.m4v|*.WMV|*.wmv|*.MPG|*.mpg|*.MPEG|*.mpeg|*.FLV|*.flv|*.TS|*.ts|*.M2TS|*.m2ts|*.OGV|*.ogv|*.3GP|*.3gp"
+    Filt$ = "*.SPV|*.spv|*.TVD|*.tvd|*.VID|*.vid|*.JGL|*.jgl|*.DAT|*.dat|*.MP4|*.mp4|*.MKV|*.mkv|*.AVI|*.avi|*.MOV|*.mov|*.WEBM|*.webm|*.M4V|*.m4v|*.WMV|*.wmv|*.MPG|*.mpg|*.MPEG|*.mpeg|*.FLV|*.flv|*.TS|*.ts|*.M2TS|*.m2ts|*.OGV|*.ogv|*.3GP|*.3gp"
     F$ = _OpenFileDialog$("Movie Player - Select Video File(s) to Play", "", Filt$, "Video Files", -1)
     If F$ = "" Then Exit Sub
     If PL_FS Then PL_ToggleFS
@@ -1286,7 +1307,7 @@ End Sub
 '  File > Write platform player: the stand-alone player of the open video's own
 '  platform, written next to the video (as the Movie Maker does after a conversion)
 ' ---------------------------------------------------------------------------------
-Const PL_PLAT_X16 = 1, PL_PLAT_VGA = 2, PL_PLAT_VESA = 3, PL_PLAT_TANDY = 4, PL_PLAT_K2 = 5, PL_PLAT_AMIGA = 6, PL_PLAT_M65 = 7
+Const PL_PLAT_X16 = 1, PL_PLAT_VGA = 2, PL_PLAT_VESA = 3, PL_PLAT_TANDY = 4, PL_PLAT_K2 = 5, PL_PLAT_AMIGA = 6, PL_PLAT_M65 = 7, PL_PLAT_R88 = 8
 
 ' the platform of the open video, 0 = none (desktop only, VLC, an address)
 Function PL_Platform% ()
@@ -1297,6 +1318,7 @@ Function PL_Platform% ()
         Case VID_TYPE_TVD: PL_Platform = PL_PLAT_TANDY
         Case VID_TYPE_K2: PL_Platform = PL_PLAT_K2
         Case VID_TYPE_JGL: PL_Platform = PL_PLAT_M65
+        Case VID_TYPE_R88: PL_Platform = PL_PLAT_R88
         Case VID_TYPE_SPV
             Select Case PINFO.VType
                 Case 86, 88: PL_Platform = PL_PLAT_VGA
@@ -1324,6 +1346,7 @@ Function PL_MiniCap$ (P As Integer)
         Case PL_PLAT_K2: PL_MiniCap = "Write K2 player (.pgz)"
         Case PL_PLAT_AMIGA: PL_MiniCap = "Write Amiga player"
         Case PL_PLAT_M65: PL_MiniCap = "Write MEGA65 player (.PRG)"
+        Case PL_PLAT_R88: PL_MiniCap = "Write MiSTer player (R88PLAY.R88)"
         Case Else: PL_MiniCap = "Write platform player"
     End Select
 End Function
@@ -1436,6 +1459,10 @@ Sub PL_WritePRG
             Mid$(M$, I, 64) = T$ + String$(64 - Len(T$), 0)
             _WriteFile D$ + UCase$(B$) + ".PRG", M$
             M$ = UCase$(B$) + ".PRG  (MEGA65 Juggle65 player, " + _Trim$(PINFO.Codec) + ") was written next to the video." + Chr$(13) + "Copy both to the SD card; Juggle65's JUGGLE65.D81 menu disk plays it too."
+        Case PL_PLAT_R88
+            ' the ROCKET88 movie player (GPL-3, github.com/ahenry3068/ROCKET88-MOVIEPLAYER): one player for every movie
+            _WriteFile D$ + "R88PLAY.R88", _Embedded$("r88player")
+            M$ = "R88PLAY.R88  (MiSTer movie player) was written next to the video." + Chr$(13) + "Copy both to games/MiSTeRocket on the MiSTer's SD card: Load Program R88PLAY.R88, then Mount Data the movie."
     End Select
     _MessageBox "Player written", M$, "info"
 End Sub
@@ -1564,9 +1591,9 @@ Sub PL_Tick
 
     ' ---- seek slider
     If VIDEO_OPEN Then
-        VLen = VIDLEN(PV)
-        CurPos = VIDGETPOS(PV)
-        If PV_IS_SPV Then CURRENT_FRAME = VIDFRAME(PV)
+        VLen = PLVLEN(PV)
+        CurPos = PLVGETPOS(PV)
+        If PV_IS_SPV Then CURRENT_FRAME = PLVFRAME(PV)
         CURRENT_SECS = CurPos
         If __UI_MouseDownOnID = SeekSL Then
             PL_SEEKDRAG = _TRUE
@@ -1575,7 +1602,7 @@ Sub PL_Tick
             If PL_SEEKDRAG Then
                 PL_SEEKDRAG = _FALSE
                 If VLen > 0 Then
-                    VIDSETPOS PV, Control(SeekSL).Value / 1000 * VLen
+                    PLVSETPOS PV, Control(SeekSL).Value / 1000 * VLen
                     PL_NEEDDRAW = _TRUE
                     If PL_STATE = 0 And PL_FINISHED Then PL_FINISHED = _FALSE
                 End If
@@ -1597,7 +1624,7 @@ Sub PL_Tick
     ' ---- frames
     If VIDEO_OPEN Then
         If PL_STATE = 1 Then
-            If VIDNEWFRAME(PV) Then PL_FRAMEDRAW = _TRUE
+            If PLVNEWFRAME(PV) Then PL_FRAMEDRAW = _TRUE
         End If
     End If
     If PL_NEEDDRAW Or PL_FRAMEDRAW Then PL_Redraw
@@ -1605,8 +1632,8 @@ Sub PL_Tick
     ' ---- end of the video (give the player a second to get going first)
     If PL_STATE = 1 Then
         If Timer - PL_T0 > 1 Then
-            If Not VIDPLAYING(PV) Then
-                If VIDNEWFRAME(PV) Then PL_DrawVideo
+            If Not PLVPLAYING(PV) Then
+                If PLVNEWFRAME(PV) Then PL_DrawVideo
                 PL_EndOfVideo
             End If
         End If
@@ -1634,13 +1661,13 @@ Sub PL_EndOfVideo
         Exit Sub
     End If
     REMOVE_BOOKMARK_FILE
-    VIDPAUSE PV
+    PLVPAUSE PV
     PL_STATE = 0
     PL_FINISHED = _TRUE
     USE_BOOKMARK = _FALSE
     If PL_FS Then PL_ToggleFS
     PL_UpdateUI
-    PL_Cap TimeLB, PL_TimeStr(VIDLEN(PV))
+    PL_Cap TimeLB, PL_TimeStr(PLVLEN(PV))
 End Sub
 
 ' a click on the picture in the Information screen: back to the full picture (while it plays or
@@ -1713,7 +1740,7 @@ Sub PL_Startup
     PL_FillGroups
     PL_MONOFONT = _LoadFont(_Embedded$("monofont"), 16, "MEMORY|MONOSPACE")
     PL_VidTimer = _FreeTimer
-    On Timer(PL_VidTimer, VID_TICK_SECONDS) VIDTICK
+    On Timer(PL_VidTimer, VID_TICK_SECONDS) PLVTICK
     Timer(PL_VidTimer) On
     Control(VolSL).Value = Int(SYSTEM_VOLUME)
     PL_ApplyView

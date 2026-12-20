@@ -13,7 +13,7 @@ $IncludeOnce
 '
 '  The main program must start the wrapper timer once (SPV needs it):
 '       VidTimer = _FreeTimer
-'       On Timer(VidTimer, VID_TICK_SECONDS) VIDTICK
+'       On Timer(VidTimer, VID_TICK_SECONDS) PLVTICK
 '       Timer(VidTimer) On
 '=============================================================================
 
@@ -149,12 +149,12 @@ Function OpenVideo% (VName$)
         End If
     End If
     If PV <> 0 Then
-        VIDCLOSE PV
+        PLVCLOSE PV
         PV = 0
     End If
-    PV = VIDOPEN(CURRENT_VIDEO_FILE$)
+    PV = PLVOPEN(CURRENT_VIDEO_FILE$)
     If PV = 0 Then
-        _MessageBox "Video Error !", "THIS FILE COULD NOT BE OPENED AS A VIDEO !" + Chr$(13) + Chr$(13) + VIDERROR$, "error"
+        _MessageBox "Video Error !", "THIS FILE COULD NOT BE OPENED AS A VIDEO !" + Chr$(13) + Chr$(13) + PLVERROR$, "error"
         Exit Function
     End If
     VIDEO_OPEN = _TRUE
@@ -167,7 +167,7 @@ Sub SET_VIDEO_PARAMETERS
     Dim A As Double
     Dim FN As Integer
 
-    VIDGETINFO PV, PINFO
+    PLVGETINFO PV, PINFO
     PV_IS_SPV = (PINFO.Lib = VID_TYPE_SPV)
     NUMBER_OF_FRAMES = PINFO.NumFrames
     TRUE_FPS = PINFO.FPSTrue
@@ -220,7 +220,7 @@ Sub SET_VIDEO_PARAMETERS
         If PINFO.VType = 199 Or PINFO.VType = 87 Then
             ' Amiga: aspect comes from the frame size and the NTSC / PAL pixel shape
             ' VESA (87): square pixels, the frame is as tall as the picture needs
-            A = VIDASPECT(PV)
+            A = PLVASPECT(PV)
             If A <= 0 Then A = 4 / 3
             PLAY_AR = A
             IS_WIDE_MOVIE = (A >= 1.55)
@@ -229,7 +229,7 @@ Sub SET_VIDEO_PARAMETERS
         End If
         If PINFO.Hint = "A" Then
             ' exact aspect stored in the header (5 byte CBM float, see SPVHDRASPECT#)
-            A = VIDASPECT(PV)
+            A = PLVASPECT(PV)
             If A > 0 Then
                 If A < .35 Then A = .35
                 If A > 3.6 Then A = 3.6
@@ -242,7 +242,7 @@ Sub SET_VIDEO_PARAMETERS
     Else
         ' standard video: use its own shape, sorted into the same three
         ' classes the TV pictures are built for
-        A = VIDASPECT(PV)
+        A = PLVASPECT(PV)
         If A <= 0 And PINFO.FrameH > 0 Then A = PINFO.FrameW / PINFO.FrameH
         If A <= 0 Then A = 16 / 9
         If A < .35 Then A = .35
@@ -266,14 +266,14 @@ End Sub
 Sub APPLY_VOLUME
     Dim V As Single
     V = SYSTEM_VOLUME * VOLUME_SCALE
-    If PV <> 0 Then VIDVOL PV, V
+    If PV <> 0 Then PLVVOL PV, V
 End Sub
 
 Sub CHANGE_VIDEO_FPS (NewFPS As Double)
     If Not PV_IS_SPV Then Exit Sub
-    VIDSETFPS PV, NewFPS
-    VIDEO_FPS = VIDNOMFPS(PV)
-    VIDGETINFO PV, PINFO
+    PLVSETFPS PV, NewFPS
+    VIDEO_FPS = PLVNOMFPS(PV)
+    PLVGETINFO PV, PINFO
     TRUE_FPS = PINFO.FPSTrue
     FPS_MSG_UNTIL = Timer + 6
 End Sub

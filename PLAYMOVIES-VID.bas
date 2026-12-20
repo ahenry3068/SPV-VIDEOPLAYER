@@ -17,6 +17,7 @@ $Embed:'./TPLAY.EXE','tandyplayer'
 ' the WildBits K2 video player template: SprySloth's MMU-window player (github.com/cmassat/wildbits-mmu-video-player),
 ' built from TRYK2/K2PLAYER-MMU ("sh build-k2.sh template"); the name goes into its K2NAME64 slot
 $Embed:'./K2PLAY-TEMPLATE.PGZ','k2player'
+$Embed:'./R88PLAY.R88','r88player'
 $Embed:'./AMIPLAY-TEMPLATE','amiplayer'
 ' the MEGA65 Juggle65 players (Tiwaz, MIT, see LICENSE-JUGGLE65.txt): Lossless and Cinema
 $Embed:'./JUGGLE65-PLAYER.PRG','m65player'
@@ -40,6 +41,8 @@ End Declare
 
 ': The video libraries (must be first: they hold a DECLARE LIBRARY block) ----------
 '$Include:'VID-HANDLES.BM'
+'$Include:'R88-HANDLES.BM'
+'$Include:'PL_VIDEO.BM'
 '$Include:'FILEPATHS.BM'
 '$Include:'PL_ENGINE.BM'
 

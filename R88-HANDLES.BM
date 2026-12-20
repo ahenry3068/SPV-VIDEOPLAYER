@@ -1,0 +1,541 @@
+$IncludeOnce
+'=============================================================================
+'  R88-HANDLES.BM    -    MiSTer (MiSTeRocket) R88MOVIE playback for QB64-PE
+'
+'  Plays the R88MOVIE data disks (.DAT) of the ROCKET88 movie player for
+'  SlithyMatt's MiSTeRocket MiSTer core (the player and the format:
+'  https://github.com/ahenry3068/ROCKET88-MOVIEPLAYER), as written by the X16
+'  Movie Maker (MiSTer output) and the player's r88movie.py: 320 x 240 or a
+'  letterboxed band, 255 colours a frame from a 24 bit palette, 8 bit PCM.
+'
+'  This library belongs to PLAYMOVIES-VID only (it is not part of the generic
+'  video library).  It is included after VID-HANDLES.BM (it fills a VIDINFO),
+'  and PL_VIDEO.BM sends R88 handles here.  Same calling convention as K2:
+'
+'  h& = R88OPEN(file$)      R88PLAY h&        R88LOOP h&       R88PAUSE h&
+'  R88STOP h&               R88PLAYING(h&)    R88PAUSED(h&)    R88LEN#(h&)
+'  R88GETPOS#(h&)           R88SETPOS h&, s!  R88VOL h&, v!    R88LIMIT h&, s!
+'  R88CLOSE h&              R88CLOSEALL
+'  R88IMAGE&(h&)  R88NEWFRAME%(h&)  R88WIDTH&  R88HEIGHT&  R88FPS#
+'  R88FRAMES&  R88FRAME&    R88ERROR$         R88TICK
+'  R88HINT$  R88ASPECT#  R88CROPX&  R88CROPW&    R88GETINFO h&, Info AS VIDINFO
+'  R88ISMOVIE%(file$)       TRUE when the file starts with "R88MOVIE"
+'
+'  Driven by a timer: call R88TICK from ON TIMER (PVTICK in PL_VIDEO.BM does).
+'  The sound is the clock: the picture follows _SNDGETPOS.  A silent file runs
+'  on the system timer.
+'
+'  FILE LAYOUT (little endian, 512 byte blocks; FORMAT.md in ROCKET88-MOVIEPLAYER)
+'     block 0: "R88MOVIE", version, flags, lines (+10), top line (+12),
+'              frames (+14), record blocks (+18), picture blocks (+20),
+'              sound blocks (+22), PCM pitch (+24), pre-roll blocks (+30),
+'              pre-roll bytes (+32), fps x 100 (+42), first record (+44),
+'              title (+64, 64 bytes)
+'     blocks 1..K: the pre-roll sound (signed 8 bit)
+'     a record a frame: palette (2 blocks, R G B 0), sound (word count, then
+'              signed 8 bit samples: frame n + 3), picture (lines x 320)
+'=============================================================================
+
+Const R88_MAX_VIDEOS = 8
+Const R88_STOPPED = 0
+Const R88_PLAYING = 1
+Const R88_PAUSED = 2
+Const VID_TYPE_R88 = 6 ' PLAYMOVIES-VID's own type number (the generic library has 1-5)
+
+Type R88H_SLOT
+    InUse As Integer
+    Fn As Integer
+    State As Integer
+    Looping As Integer
+    NewFrame As Integer
+    Version As Integer
+    W As Long
+    H As Long ' the picture's lines
+    Top As Long ' its first line on the 240 line screen
+    RB As Long ' blocks a record
+    ABlk As Long ' sound blocks a record
+    First As _Integer64 ' the first record's block
+    TrueFPS As Double
+    NumFrames As Long
+    Rate As Long ' sound rate (Hz)
+    SndBytes As _Integer64
+    FrameIdx As Long ' frame on screen (-1: none yet)
+    Img As Long
+    SndH As Long
+    Volume As Single
+    LimitSec As Double
+    ClockBase As Double
+    ClockT0 As Double
+    FileSize As _Integer64
+    Title As String * 64
+End Type
+
+Dim Shared R88X(1 To R88_MAX_VIDEOS) As R88H_SLOT
+Dim Shared R88_BLANK As R88H_SLOT
+Dim Shared R88_LOCK As Integer
+Dim Shared R88_ERRMSG As String
+ReDim Shared R88_PIX(0 To 0) As _Unsigned Long
+
+'=============================================================================
+'  PUBLIC API
+'=============================================================================
+
+Function R88ISMOVIE% (FileName$)
+    Dim Fn As Integer, Id As String * 8
+    R88ISMOVIE = 0
+    If InStr(FileName$, "://") > 0 Then Exit Function
+    If Not _FileExists(FileName$) Then Exit Function
+    Fn = FreeFile
+    Open FileName$ For Binary Access Read As Fn
+    If LOF(Fn) >= 512 Then
+        Get Fn, 1, Id
+        If Id = "R88MOVIE" Then R88ISMOVIE = -1
+    End If
+    Close Fn
+End Function
+
+Function R88OPEN& (FileName$)
+    R88_LOCK = R88_LOCK + 1
+    R88OPEN = R88_OPEN_INT(FileName$)
+    R88_LOCK = R88_LOCK - 1
+End Function
+
+Sub R88PLAY (h As Long)
+    If Not R88_VALID(h) Then Exit Sub
+    R88_LOCK = R88_LOCK + 1
+    R88_PLAY_INT h, 0
+    R88_LOCK = R88_LOCK - 1
+End Sub
+
+Sub R88LOOP (h As Long)
+    If Not R88_VALID(h) Then Exit Sub
+    R88_LOCK = R88_LOCK + 1
+    R88_PLAY_INT h, -1
+    R88_LOCK = R88_LOCK - 1
+End Sub
+
+Sub R88PAUSE (h As Long)
+    If Not R88_VALID(h) Then Exit Sub
+    R88_LOCK = R88_LOCK + 1
+    If R88X(h).State = R88_PLAYING Then
+        R88X(h).ClockBase = R88_CLOCK#(h)
+        If R88X(h).SndH > 0 Then _SndPause R88X(h).SndH
+        R88X(h).State = R88_PAUSED
+    End If
+    R88_LOCK = R88_LOCK - 1
+End Sub
+
+Sub R88STOP (h As Long)
+    If Not R88_VALID(h) Then Exit Sub
+    R88_LOCK = R88_LOCK + 1
+    If R88X(h).SndH > 0 Then _SndStop R88X(h).SndH
+    R88X(h).State = R88_STOPPED
+    R88_SEEK h, 0
+    R88_LOCK = R88_LOCK - 1
+End Sub
+
+Sub R88SETPOS (h As Long, Secs As Single)
+    Dim T As Double
+    If Not R88_VALID(h) Then Exit Sub
+    R88_LOCK = R88_LOCK + 1
+    T = Secs
+    If T < 0 Then T = 0
+    If T > R88LEN(h) Then T = R88LEN(h)
+    R88_SEEK h, T
+    R88_LOCK = R88_LOCK - 1
+End Sub
+
+Sub R88VOL (h As Long, Vol As Single)
+    If Not R88_VALID(h) Then Exit Sub
+    If Vol < 0 Then Vol = 0
+    If Vol > 1 Then Vol = 1
+    R88X(h).Volume = Vol
+    If R88X(h).SndH > 0 Then _SndVol R88X(h).SndH, Vol
+End Sub
+
+Sub R88LIMIT (h As Long, Secs As Single)
+    If Not R88_VALID(h) Then Exit Sub
+    R88X(h).LimitSec = Secs
+End Sub
+
+Sub R88CLOSE (h As Long)
+    If Not R88_VALID(h) Then Exit Sub
+    R88_LOCK = R88_LOCK + 1
+    R88_CLOSE_INT h
+    R88_LOCK = R88_LOCK - 1
+End Sub
+
+Sub R88CLOSEALL
+    Dim h As Long
+    R88_LOCK = R88_LOCK + 1
+    For h = 1 To R88_MAX_VIDEOS
+        If R88X(h).InUse Then R88_CLOSE_INT h
+    Next
+    R88_LOCK = R88_LOCK - 1
+End Sub
+
+Function R88PLAYING% (h As Long)
+    R88PLAYING = 0
+    If Not R88_VALID(h) Then Exit Function
+    R88PLAYING = (R88X(h).State = R88_PLAYING)
+End Function
+
+Function R88PAUSED% (h As Long)
+    R88PAUSED = 0
+    If Not R88_VALID(h) Then Exit Function
+    R88PAUSED = (R88X(h).State = R88_PAUSED)
+End Function
+
+Function R88LEN# (h As Long)
+    R88LEN = 0
+    If Not R88_VALID(h) Then Exit Function
+    R88LEN = R88X(h).NumFrames / R88X(h).TrueFPS
+End Function
+
+Function R88GETPOS# (h As Long)
+    R88GETPOS = 0
+    If Not R88_VALID(h) Then Exit Function
+    If R88X(h).FrameIdx > 0 Then R88GETPOS = R88X(h).FrameIdx / R88X(h).TrueFPS
+End Function
+
+Function R88IMAGE& (h As Long)
+    R88IMAGE = 0
+    If R88_VALID(h) Then R88IMAGE = R88X(h).Img
+End Function
+
+Function R88WIDTH& (h As Long)
+    R88WIDTH = 0
+    If R88_VALID(h) Then R88WIDTH = R88X(h).W
+End Function
+
+Function R88HEIGHT& (h As Long)
+    R88HEIGHT = 0
+    If R88_VALID(h) Then R88HEIGHT = R88X(h).H
+End Function
+
+Function R88FPS# (h As Long)
+    R88FPS = 0
+    If R88_VALID(h) Then R88FPS = R88X(h).TrueFPS
+End Function
+
+Function R88FRAMES& (h As Long)
+    R88FRAMES = 0
+    If R88_VALID(h) Then R88FRAMES = R88X(h).NumFrames
+End Function
+
+Function R88FRAME& (h As Long)
+    R88FRAME = 0
+    If Not R88_VALID(h) Then Exit Function
+    If R88X(h).FrameIdx > 0 Then R88FRAME = R88X(h).FrameIdx
+End Function
+
+Function R88NEWFRAME% (h As Long)
+    R88NEWFRAME = 0
+    If Not R88_VALID(h) Then Exit Function
+    If R88X(h).NewFrame Then
+        R88X(h).NewFrame = 0
+        R88NEWFRAME = -1
+    End If
+End Function
+
+Function R88ERROR$
+    R88ERROR = R88_ERRMSG
+End Function
+
+' square pixels: the picture's own shape (a letterboxed band is wide, a full screen 4:3)
+Function R88HINT$ (h As Long)
+    R88HINT = ""
+    If Not R88_VALID(h) Then Exit Function
+    If R88ASPECT(h) >= 1.55 Then R88HINT = "W" Else R88HINT = "N"
+End Function
+
+Function R88ASPECT# (h As Long)
+    R88ASPECT = 0
+    If Not R88_VALID(h) Then Exit Function
+    R88ASPECT = R88X(h).W / R88X(h).H
+End Function
+
+Function R88CROPX& (h As Long)
+    R88CROPX = 0
+End Function
+
+Function R88CROPW& (h As Long)
+    R88CROPW = 0
+    If R88_VALID(h) Then R88CROPW = R88X(h).W
+End Function
+
+' Fill an info record for the player's information screen
+Sub R88GETINFO (h As Long, Inf As VIDINFO)
+    Dim Blank As VIDINFO
+    Inf = Blank
+    If Not R88_VALID(h) Then Exit Sub
+    Inf.Lib = VID_TYPE_R88
+    Inf.VType = R88X(h).Version
+    Inf.NumFrames = R88X(h).NumFrames
+    Inf.FrameW = R88X(h).W
+    Inf.FrameH = R88X(h).H
+    Inf.BPP = 8
+    Inf.FPSTrue = R88X(h).TrueFPS
+    Inf.FPSEncoded = R88X(h).TrueFPS
+    Inf.FPSByte = _Round(R88X(h).TrueFPS)
+    Inf.Length = R88LEN(h)
+    Inf.Hint = R88HINT$(h)
+    Inf.Full24 = -1
+    Inf.PalBits = 24
+    Inf.FrameBufSize = R88X(h).RB * 512
+    Inf.PalBufSize = 1024
+    Inf.Channels = 1
+    Inf.SampleRate = R88X(h).Rate
+    Inf.AudioFileSize = R88X(h).SndBytes
+    Inf.AudioFrameSize = R88X(h).ABlk * 512
+    Inf.Codec = "R88MOVIE"
+    Inf.Title = _Trim$(R88X(h).Title)
+    If R88X(h).Rate > 0 Then Inf.AudioDesc = "PCM 8 bit mono, " + _Trim$(Str$(R88X(h).Rate)) + " Hz" Else Inf.AudioDesc = "none"
+End Sub
+
+' the picture's first line on the MiSTer's 240 line screen
+Function R88TOP& (h As Long)
+    R88TOP = 0
+    If R88_VALID(h) Then R88TOP = R88X(h).Top
+End Function
+
+'=============================================================================
+'  TIMER HANDLER
+'=============================================================================
+
+Sub R88TICK
+    Dim h As Long, Want As Long, T As Double
+    If R88_LOCK > 0 Then Exit Sub
+    R88_LOCK = R88_LOCK + 1
+    For h = 1 To R88_MAX_VIDEOS
+        If R88X(h).InUse Then
+            If R88X(h).State = R88_PLAYING Then
+                T = R88_CLOCK#(h)
+                Want = Int(T * R88X(h).TrueFPS)
+                If Want > R88X(h).NumFrames - 1 Then Want = R88X(h).NumFrames - 1
+                ' every record stands alone: show the frame that is due
+                If Want <> R88X(h).FrameIdx Then R88_SHOW h, Want
+                If R88_ENDED(h, T) Then
+                    If R88X(h).Looping Then
+                        R88_SEEK h, 0
+                        R88_START h
+                    Else
+                        R88X(h).State = R88_STOPPED
+                        If R88X(h).SndH > 0 Then _SndStop R88X(h).SndH
+                    End If
+                End If
+            End If
+        End If
+    Next
+    R88_LOCK = R88_LOCK - 1
+End Sub
+
+'=============================================================================
+'  INTERNALS
+'=============================================================================
+
+Function R88_VALID% (h As Long)
+    R88_VALID = 0
+    If h < 1 Or h > R88_MAX_VIDEOS Then Exit Function
+    R88_VALID = R88X(h).InUse
+End Function
+
+Function R88_NOW# ()
+    R88_NOW = Timer(.001)
+End Function
+
+' Seconds played: the sound's position, or the system clock for a silent file
+Function R88_CLOCK# (h As Long)
+    Dim D As Double
+    If R88X(h).State <> R88_PLAYING Then R88_CLOCK = R88X(h).ClockBase: Exit Function
+    If R88X(h).SndH > 0 Then
+        If _SndPlaying(R88X(h).SndH) Then R88_CLOCK = _SndGetPos(R88X(h).SndH): Exit Function
+    End If
+    D = R88_NOW# - R88X(h).ClockT0
+    If D < 0 Then D = D + 86400 ' midnight
+    R88_CLOCK = R88X(h).ClockBase + D
+End Function
+
+Function R88_ENDED% (h As Long, T As Double)
+    R88_ENDED = 0
+    If R88X(h).LimitSec > 0 And T >= R88X(h).LimitSec Then R88_ENDED = -1: Exit Function
+    If R88X(h).FrameIdx < R88X(h).NumFrames - 1 Then Exit Function
+    ' last picture on screen: wait for its time (the sound runs on a few frames of silence)
+    If T < R88X(h).NumFrames / R88X(h).TrueFPS Then Exit Function
+    R88_ENDED = -1
+End Function
+
+' Start (or restart) the clock and the sound at ClockBase
+Sub R88_START (h As Long)
+    R88X(h).ClockT0 = R88_NOW#
+    R88X(h).State = R88_PLAYING
+    If R88X(h).SndH > 0 Then
+        _SndPlay R88X(h).SndH
+        _SndSetPos R88X(h).SndH, R88X(h).ClockBase
+    End If
+End Sub
+
+Function R88_WORD& (S$, P As Long)
+    R88_WORD = CVI(Mid$(S$, P + 1, 2)) And &HFFFF&
+End Function
+
+Function R88_OPEN_INT& (FileName$)
+    Dim h As Long, I As Long, Fn As Integer
+    Dim Hdr As String * 512
+    Dim Pitch As Long, K As Long, Pre As Long, Fps100 As Long, N As Long
+    Dim Snd$, NA As _Integer64, Chunk$, P As _Integer64, Wav$, Blk As _Integer64
+    R88_OPEN_INT = 0
+    R88_ERRMSG = ""
+    For I = 1 To R88_MAX_VIDEOS
+        If Not R88X(I).InUse Then h = I: Exit For
+    Next
+    If h = 0 Then R88_ERRMSG = "No free MiSTer video handles (max" + Str$(R88_MAX_VIDEOS) + ")": Exit Function
+    If Not _FileExists(FileName$) Then R88_ERRMSG = "File not found: " + FileName$: Exit Function
+
+    Fn = FreeFile
+    Open FileName$ For Binary Access Read As Fn
+    R88X(h) = R88_BLANK
+    R88X(h).FileSize = LOF(Fn)
+    If R88X(h).FileSize < 1024 Then Close Fn: R88_ERRMSG = "Not a MiSTer movie (too short)": Exit Function
+    Get Fn, 1, Hdr
+    If Left$(Hdr, 8) <> "R88MOVIE" Then Close Fn: R88_ERRMSG = "Not a MiSTer movie (no R88MOVIE header)": Exit Function
+    R88X(h).Version = Asc(Hdr, 9)
+    R88X(h).W = 320
+    R88X(h).H = R88_WORD(Hdr, 10)
+    R88X(h).Top = R88_WORD(Hdr, 12)
+    R88X(h).NumFrames = CVL(Mid$(Hdr, 15, 4))
+    R88X(h).RB = R88_WORD(Hdr, 18)
+    R88X(h).ABlk = Asc(Hdr, 23)
+    Pitch = R88_WORD(Hdr, 24)
+    K = R88_WORD(Hdr, 30)
+    Pre = R88_WORD(Hdr, 32)
+    Fps100 = R88_WORD(Hdr, 42)
+    R88X(h).First = CVL(Mid$(Hdr, 45, 4)) And &HFFFFFFFF&&
+    R88X(h).Title = Mid$(Hdr, 65, 64)
+    I = InStr(R88X(h).Title, Chr$(0))
+    If I > 0 Then R88X(h).Title = Left$(R88X(h).Title, I - 1)
+    If R88X(h).Version <> 1 Or R88X(h).H < 2 Or R88X(h).H > 240 Or R88X(h).NumFrames < 1 Or Fps100 < 100 Or R88X(h).RB < 2 + R88X(h).ABlk + (320 * R88X(h).H + 511) \ 512 Or R88X(h).First < 1 Then
+        Close Fn: R88_ERRMSG = "Bad MiSTer movie header": Exit Function
+    End If
+    R88X(h).TrueFPS = Fps100 / 100
+    If Pitch > 0 Then R88X(h).Rate = _Round(100000000# / 2048 * Pitch / 4096)
+
+    ' the frames the file holds
+    Blk = R88X(h).RB * 512&&
+    N = (R88X(h).FileSize - R88X(h).First * 512&&) \ Blk
+    If N < R88X(h).NumFrames Then R88X(h).NumFrames = N ' a cut off file plays what it has
+    If R88X(h).NumFrames < 1 Then Close Fn: R88_ERRMSG = "MiSTer movie has no readable frames": Exit Function
+
+    ' the sound: the pre-roll, then each record's samples (it starts at the movie's start)
+    If R88X(h).ABlk > 0 And R88X(h).Rate > 0 Then
+        Snd$ = Space$(Pre + CDbl(R88X(h).NumFrames) * (R88X(h).Rate / R88X(h).TrueFPS + 2) + 4096): NA = 0
+        If Pre > 0 Then
+            Chunk$ = Space$(Pre)
+            Get Fn, 513, Chunk$
+            Mid$(Snd$, 1, Pre) = Chunk$
+            NA = Pre
+        End If
+        Chunk$ = Space$(R88X(h).ABlk * 512)
+        For I = 0 To R88X(h).NumFrames - 1
+            P = (R88X(h).First + CDbl(I) * R88X(h).RB) * 512 + 1024
+            Get Fn, P + 1, Chunk$
+            N = CVI(Left$(Chunk$, 2)) And &HFFFF&
+            If N > Len(Chunk$) - 2 Then N = Len(Chunk$) - 2
+            If N > 0 Then
+                If NA + N > Len(Snd$) Then Snd$ = Snd$ + Space$(N + 65536)
+                Mid$(Snd$, NA + 1, N) = Mid$(Chunk$, 3, N)
+                NA = NA + N
+            End If
+        Next
+        R88X(h).SndBytes = NA
+    End If
+
+    R88X(h).InUse = -1
+    R88X(h).Fn = Fn
+    R88X(h).Volume = 1
+    R88X(h).FrameIdx = -1
+    R88X(h).Img = _NewImage(R88X(h).W, R88X(h).H, 32)
+    If UBound(R88_PIX) < R88X(h).W * R88X(h).H - 1 Then ReDim R88_PIX(0 To R88X(h).W * R88X(h).H - 1) As _Unsigned Long
+    If NA > 0 Then
+        ' a WAV in memory: 8 bit WAV is unsigned, the movie's samples are signed
+        Dim mm As _MEM, Q As _Offset, E As _Offset
+        Wav$ = "RIFF" + MKL$(36 + NA) + "WAVEfmt " + MKL$(16) + MKI$(1) + MKI$(1) + MKL$(R88X(h).Rate) + MKL$(R88X(h).Rate) + MKI$(1) + MKI$(8) + "data" + MKL$(NA) + Left$(Snd$, NA)
+        Snd$ = ""
+        mm = _Mem(_Offset(Wav$), Len(Wav$))
+        E = mm.OFFSET + Len(Wav$)
+        $Checking:Off
+        For Q = mm.OFFSET + 44 To E - 1
+            _MemPut mm, Q, _MemGet(mm, Q, _Unsigned _Byte) Xor 128 As _UNSIGNED _BYTE
+        Next
+        $Checking:On
+        _MemFree mm
+        R88X(h).SndH = _SndOpen(Wav$, "memory")
+        If R88X(h).SndH > 0 Then _SndVol R88X(h).SndH, 1 Else R88X(h).SndH = 0 ' no sound device: play silent
+    End If
+    Wav$ = ""
+    R88X(h).State = R88_STOPPED
+    R88_SEEK h, 0
+    R88_OPEN_INT = h
+End Function
+
+Sub R88_CLOSE_INT (h As Long)
+    ' stop first: _SNDCLOSE alone lets a playing sound run on to its end
+    If R88X(h).SndH > 0 Then _SndStop R88X(h).SndH: _SndClose R88X(h).SndH
+    If R88X(h).Img < -1 Then _FreeImage R88X(h).Img
+    Close R88X(h).Fn
+    R88X(h) = R88_BLANK
+End Sub
+
+Sub R88_PLAY_INT (h As Long, LoopIt As Integer)
+    R88X(h).Looping = LoopIt
+    Select Case R88X(h).State
+        Case R88_PAUSED
+            R88X(h).ClockT0 = R88_NOW#
+            R88X(h).State = R88_PLAYING
+            If R88X(h).SndH > 0 Then _SndPlay R88X(h).SndH
+        Case R88_STOPPED
+            If R88X(h).FrameIdx >= R88X(h).NumFrames - 1 Then R88_SEEK h, 0
+            R88_START h
+    End Select
+End Sub
+
+' Go to a time: the picture of that frame, the clock and the sound
+Sub R88_SEEK (h As Long, Secs As Double)
+    Dim Fr As Long
+    Fr = Int(Secs * R88X(h).TrueFPS)
+    If Fr > R88X(h).NumFrames - 1 Then Fr = R88X(h).NumFrames - 1
+    If Fr < 0 Then Fr = 0
+    R88X(h).ClockBase = Secs
+    R88X(h).ClockT0 = R88_NOW#
+    If R88X(h).SndH > 0 Then
+        If R88X(h).State = R88_PLAYING Or R88X(h).State = R88_PAUSED Then _SndSetPos R88X(h).SndH, Secs
+    End If
+    R88_SHOW h, Fr
+End Sub
+
+' Show frame Fr: its palette and pixels into R88IMAGE
+Sub R88_SHOW (h As Long, Fr As Long)
+    Dim B$, I As Long, Lut(0 To 255) As _Unsigned Long, N As Long
+    Dim mi As _MEM, mp As _MEM, P As _Integer64, Pix As Long
+    If Fr < 0 Or Fr >= R88X(h).NumFrames Then Exit Sub
+    Pix = R88X(h).W * R88X(h).H
+    B$ = Space$(R88X(h).RB * 512)
+    P = (R88X(h).First + CDbl(Fr) * R88X(h).RB) * 512
+    Get R88X(h).Fn, P + 1, B$
+    For I = 0 To 255
+        Lut(I) = _RGB32(Asc(B$, I * 4 + 1), Asc(B$, I * 4 + 2), Asc(B$, I * 4 + 3))
+    Next
+    N = (2 + R88X(h).ABlk) * 512 + 1
+    $Checking:Off
+    For I = 0 To Pix - 1
+        R88_PIX(I) = Lut(Asc(B$, N + I))
+    Next
+    $Checking:On
+    mi = _MemImage(R88X(h).Img)
+    mp = _Mem(R88_PIX())
+    _MemCopy mp, mp.OFFSET, Pix * 4 To mi, mi.OFFSET
+    _MemFree mp
+    _MemFree mi
+    R88X(h).FrameIdx = Fr
+    R88X(h).NewFrame = -1
+End Sub

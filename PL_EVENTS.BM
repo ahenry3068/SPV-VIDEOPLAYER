@@ -45,7 +45,7 @@ Sub __UI_Click (id As Long)
         Case mnuLoop
             VIDEO_LOOP_ON = Not VIDEO_LOOP_ON
             If PL_STATE = 1 Then
-                If VIDEO_LOOP_ON Then VIDLOOP PV Else VIDPLAY PV
+                If VIDEO_LOOP_ON Then PLVLOOP PV Else PLVPLAY PV
             End If
             PL_UpdateUI
         Case mnuWritePrg: PL_WritePRG
@@ -54,7 +54,7 @@ Sub __UI_Click (id As Long)
                 REMOVE_BOOKMARK_FILE
                 USE_BOOKMARK = _FALSE
                 If PL_STATE <> 0 Then PL_Stop
-                VIDSETPOS PV, 0
+                PLVSETPOS PV, 0
                 PL_NEEDDRAW = _TRUE
                 PL_UpdateUI
             End If
