@@ -176,6 +176,7 @@ Sub PL_About
     M$ = M$ + "Plays the videos the X16 Movie Maker makes:" + NL$
     M$ = M$ + "SPV (Commander X16, MS-DOS, Amiga, desktop), Tandy 1000 TVD," + NL$
     M$ = M$ + "WildBits K2 .vid, MEGA65 Juggle65 .JGL, MiSTer R88MOVIE .DAT," + NL$
+    M$ = M$ + "ZX Spectrum Next .VID (.playvid)," + NL$
     M$ = M$ + "and ordinary video" + NL$
     M$ = M$ + "files through VLC." + NL$ + NL$
     M$ = M$ + "AUTHOR: Anthony W. Henry" + NL$
@@ -535,6 +536,25 @@ Sub PL_BuildInfo
         PL_Blank
         PL_Row "Audio", _Trim$(PINFO.AudioDesc)
         If STD_FILE_SIZE > 0 Then PL_Row "File size", PL_Commas(STD_FILE_SIZE) + " bytes"
+    ElseIf PINFO.Lib = VID_TYPE_ZXN Then
+        PL_Row "Type", "VID   ZX Spectrum Next video, .playvid format " + _Trim$(Str$(PINFO.VType))
+        PL_Row "Play length", PL_TimeStr(PINFO.Length)
+        If USE_BOOKMARK Then
+            PL_Row "Bookmark", PL_TimeStr(BOOKMARK_SECS)
+            PL_Row "Remaining", PL_TimeStr(PINFO.Length - BOOKMARK_SECS)
+        End If
+        PL_Blank
+        PL_Row "FPS", Left$(_Trim$(Str$(PINFO.FPSTrue)), 6)
+        PL_Row "Frames", PL_Commas(PINFO.NumFrames)
+        PL_Blank
+        If PINFO.PalBufSize > 0 Then T$ = ", 256 colours a frame (9 bit palette)" Else T$ = ", Layer 2's fixed 256 colours"
+        PL_Row "Frame resolution", _Trim$(Str$(PINFO.FrameW)) + " x " + _Trim$(Str$(PINFO.FrameH)) + T$
+        PL_Row "Aspect ratio", Left$(_Trim$(Str$(PLAY_AR)), 5) + " : 1  (square pixels)"
+        PL_Row "Frame size", PL_Commas(PINFO.FrameBufSize) + " bytes"
+        PL_Blank
+        PL_Row "Audio", _Trim$(PINFO.AudioDesc)
+        If STD_FILE_SIZE > 0 Then PL_Row "File size", PL_Commas(STD_FILE_SIZE) + " bytes"
+        PL_Row "On the Next", ".playvid -" + _Trim$(Str$(PINFO.VType)) + " " + GetFileName(VIDEO_FILE$) + GetFileExt(VIDEO_FILE$)
     ElseIf PINFO.Lib = VID_TYPE_JGL Then
         PL_Row "Type", "JGL   MEGA65 Juggle65 video, format " + _Trim$(Str$(PINFO.VType)) + "  (" + _Trim$(PINFO.Codec) + ")"
         If _Trim$(PINFO.Title) <> "" Then PL_Row "Title", _Trim$(PINFO.Title)

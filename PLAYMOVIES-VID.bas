@@ -42,6 +42,7 @@ End Declare
 ': The video libraries (must be first: they hold a DECLARE LIBRARY block) ----------
 '$Include:'VID-HANDLES.BM'
 '$Include:'R88-HANDLES.BM'
+'$Include:'ZXN-HANDLES.BM'
 '$Include:'PL_VIDEO.BM'
 '$Include:'FILEPATHS.BM'
 '$Include:'PL_ENGINE.BM'

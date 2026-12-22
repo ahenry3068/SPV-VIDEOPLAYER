@@ -1,14 +1,20 @@
 ' PL_VIDEO.BM -- the movie player's video commands: the generic video library (VID-HANDLES.BM, the same
-' file as in QB64PE-SPV-VIDEOLIBRARY, unchanged) plus the player's own MiSTer R88MOVIE library
-' (R88-HANDLES.BM).  PLVOPEN sends R88MOVIE files to R88-HANDLES.BM and everything else to VIDOPEN;
-' every other PLV command calls the library that owns the handle.  R88 handles are 1000 + its own
-' handle, so they never meet the library's (1 to VID_MAX_VIDEOS).
+' file as in QB64PE-SPV-VIDEOLIBRARY, unchanged) plus the player's own libraries for MiSTer R88MOVIE
+' (R88-HANDLES.BM) and ZX Spectrum Next .VID (ZXN-HANDLES.BM).  PLVOPEN sends R88MOVIE files to
+' R88-HANDLES.BM, ZX Next .VID files to ZXN-HANDLES.BM and everything else to VIDOPEN; every other PLV
+' command calls the library that owns the handle.  R88 handles are 1000 + its own handle and ZXN
+' handles 2000 + its own, so they never meet the library's (1 to VID_MAX_VIDEOS).
 Const PLV_R88BASE = 1000
+Const PLV_ZXNBASE = 2000
 
 Dim Shared PLV_ERR As String
 
 Function PLV_IsR88% (v As Long)
-    PLV_IsR88 = (v > PLV_R88BASE)
+    PLV_IsR88 = (v > PLV_R88BASE And v < PLV_ZXNBASE)
+End Function
+
+Function PLV_IsZXN% (v As Long)
+    PLV_IsZXN = (v > PLV_ZXNBASE)
 End Function
 
 Function PLVOPEN& (FileName$)
@@ -17,6 +23,9 @@ Function PLVOPEN& (FileName$)
     If R88ISMOVIE(FileName$) Then
         h = R88OPEN(FileName$)
         If h > 0 Then PLVOPEN = PLV_R88BASE + h Else PLVOPEN = 0: PLV_ERR = R88ERROR$
+    ElseIf ZXNISMOVIE(FileName$) Then
+        h = ZXNOPEN(FileName$)
+        If h > 0 Then PLVOPEN = PLV_ZXNBASE + h Else PLVOPEN = 0: PLV_ERR = ZXNERROR$
     Else
         h = VIDOPEN(FileName$)
         PLVOPEN = h
@@ -31,81 +40,101 @@ End Function
 Sub PLVTICK
     VIDTICK
     R88TICK
+    ZXNTICK
 End Sub
 
 Sub PLVPLAY (v As Long)
+    If PLV_IsZXN(v) Then ZXNPLAY v - PLV_ZXNBASE: Exit Sub
     If PLV_IsR88(v) Then R88PLAY v - PLV_R88BASE Else VIDPLAY v
 End Sub
 
 Sub PLVLOOP (v As Long)
+    If PLV_IsZXN(v) Then ZXNLOOP v - PLV_ZXNBASE: Exit Sub
     If PLV_IsR88(v) Then R88LOOP v - PLV_R88BASE Else VIDLOOP v
 End Sub
 
 Sub PLVPAUSE (v As Long)
+    If PLV_IsZXN(v) Then ZXNPAUSE v - PLV_ZXNBASE: Exit Sub
     If PLV_IsR88(v) Then R88PAUSE v - PLV_R88BASE Else VIDPAUSE v
 End Sub
 
 Sub PLVSETPOS (v As Long, Secs As Single)
+    If PLV_IsZXN(v) Then ZXNSETPOS v - PLV_ZXNBASE, Secs: Exit Sub
     If PLV_IsR88(v) Then R88SETPOS v - PLV_R88BASE, Secs Else VIDSETPOS v, Secs
 End Sub
 
 Sub PLVVOL (v As Long, Vol As Single)
+    If PLV_IsZXN(v) Then ZXNVOL v - PLV_ZXNBASE, Vol: Exit Sub
     If PLV_IsR88(v) Then R88VOL v - PLV_R88BASE, Vol Else VIDVOL v, Vol
 End Sub
 
 Sub PLVCLOSE (v As Long)
+    If PLV_IsZXN(v) Then ZXNCLOSE v - PLV_ZXNBASE: Exit Sub
     If PLV_IsR88(v) Then R88CLOSE v - PLV_R88BASE Else VIDCLOSE v
 End Sub
 
 Function PLVPLAYING% (v As Long)
+    If PLV_IsZXN(v) Then PLVPLAYING = ZXNPLAYING(v - PLV_ZXNBASE): Exit Function
     If PLV_IsR88(v) Then PLVPLAYING = R88PLAYING(v - PLV_R88BASE) Else PLVPLAYING = VIDPLAYING(v)
 End Function
 
 Function PLVLEN# (v As Long)
+    If PLV_IsZXN(v) Then PLVLEN = ZXNLEN(v - PLV_ZXNBASE): Exit Function
     If PLV_IsR88(v) Then PLVLEN = R88LEN(v - PLV_R88BASE) Else PLVLEN = VIDLEN(v)
 End Function
 
 Function PLVGETPOS# (v As Long)
+    If PLV_IsZXN(v) Then PLVGETPOS = ZXNGETPOS(v - PLV_ZXNBASE): Exit Function
     If PLV_IsR88(v) Then PLVGETPOS = R88GETPOS(v - PLV_R88BASE) Else PLVGETPOS = VIDGETPOS(v)
 End Function
 
 Function PLVIMAGE& (v As Long)
+    If PLV_IsZXN(v) Then PLVIMAGE = ZXNIMAGE(v - PLV_ZXNBASE): Exit Function
     If PLV_IsR88(v) Then PLVIMAGE = R88IMAGE(v - PLV_R88BASE) Else PLVIMAGE = VIDIMAGE(v)
 End Function
 
 Function PLVNEWFRAME% (v As Long)
+    If PLV_IsZXN(v) Then PLVNEWFRAME = ZXNNEWFRAME(v - PLV_ZXNBASE): Exit Function
     If PLV_IsR88(v) Then PLVNEWFRAME = R88NEWFRAME(v - PLV_R88BASE) Else PLVNEWFRAME = VIDNEWFRAME(v)
 End Function
 
 Function PLVASPECT# (v As Long)
+    If PLV_IsZXN(v) Then PLVASPECT = ZXNASPECT(v - PLV_ZXNBASE): Exit Function
     If PLV_IsR88(v) Then PLVASPECT = R88ASPECT(v - PLV_R88BASE) Else PLVASPECT = VIDASPECT(v)
 End Function
 
 Function PLVFRAME& (v As Long)
+    If PLV_IsZXN(v) Then PLVFRAME = ZXNFRAME(v - PLV_ZXNBASE): Exit Function
     If PLV_IsR88(v) Then PLVFRAME = R88FRAME(v - PLV_R88BASE) Else PLVFRAME = VIDFRAME(v)
 End Function
 
 ' (SPV only)
 Function PLVNOMFPS# (v As Long)
+    If PLV_IsZXN(v) Then PLVNOMFPS = ZXNFPS(v - PLV_ZXNBASE): Exit Function
     If PLV_IsR88(v) Then PLVNOMFPS = R88FPS(v - PLV_R88BASE) Else PLVNOMFPS = VIDNOMFPS(v)
 End Function
 
 Sub PLVSETFPS (v As Long, Fps As Double)
-    If Not PLV_IsR88(v) Then VIDSETFPS v, Fps
+    If Not PLV_IsR88(v) And Not PLV_IsZXN(v) Then VIDSETFPS v, Fps
 End Sub
 
 Sub PLVGETINFO (v As Long, Inf As VIDINFO)
+    If PLV_IsZXN(v) Then ZXNGETINFO v - PLV_ZXNBASE, Inf: Exit Sub
     If PLV_IsR88(v) Then R88GETINFO v - PLV_R88BASE, Inf Else VIDGETINFO v, Inf
 End Sub
 
 ' the current frame in a box, at its shape, centred (crisp pixels, as the library's VIDPUT does for retro videos)
 Sub PLVPUT (v As Long, X1 As Long, Y1 As Long, X2 As Long, Y2 As Long)
     Dim h As Long, Img As Long, Ar As Double, BW As Long, BH As Long, DW As Long, DH As Long, DX As Long, DY As Long
-    If Not PLV_IsR88(v) Then VIDPUT v, X1, Y1, X2, Y2: Exit Sub
-    h = v - PLV_R88BASE
-    Img = R88IMAGE(h)
+    If Not PLV_IsR88(v) And Not PLV_IsZXN(v) Then VIDPUT v, X1, Y1, X2, Y2: Exit Sub
+    If PLV_IsZXN(v) Then
+        h = v - PLV_ZXNBASE
+        Img = ZXNIMAGE(h): Ar = ZXNASPECT(h)
+    Else
+        h = v - PLV_R88BASE
+        Img = R88IMAGE(h): Ar = R88ASPECT(h)
+    End If
     If Img >= -1 Then Exit Sub
-    Ar = R88ASPECT(h)
     If Ar <= 0 Then Exit Sub
     BW = X2 - X1 + 1: BH = Y2 - Y1 + 1
     If BW < 1 Or BH < 1 Then Exit Sub

@@ -1,0 +1,580 @@
+$IncludeOnce
+'=============================================================================
+'  ZXN-HANDLES.BM    -    ZX Spectrum Next .VID playback for QB64-PE
+'
+'  Plays the .VID files of the ZX Spectrum Next's .playvid dot command (by
+'  Allen Albright, aralbrec, part of NextZXOS; source: gitlab.com/thesmog358/
+'  tbblue, src/c/DotCommands/playvid), as written by the X16 Movie Maker (ZX
+'  Spectrum Next output), nextvid.py and em00k's MakeVid.  All six formats.
+'
+'  This library belongs to PLAYMOVIES-VID only (it is not part of the generic
+'  video library).  It is included after VID-HANDLES.BM (it fills a VIDINFO),
+'  and PL_VIDEO.BM sends ZXN handles here.  Same calling convention as R88:
+'
+'  h& = ZXNOPEN(file$)      ZXNPLAY h&        ZXNLOOP h&       ZXNPAUSE h&
+'  ZXNSTOP h&               ZXNPLAYING(h&)    ZXNPAUSED(h&)    ZXNLEN#(h&)
+'  ZXNGETPOS#(h&)           ZXNSETPOS h&, s!  ZXNVOL h&, v!    ZXNLIMIT h&, s!
+'  ZXNCLOSE h&              ZXNCLOSEALL
+'  ZXNIMAGE&(h&)  ZXNNEWFRAME%(h&)  ZXNWIDTH&  ZXNHEIGHT&  ZXNFPS#
+'  ZXNFRAMES&  ZXNFRAME&    ZXNERROR$         ZXNTICK
+'  ZXNHINT$  ZXNASPECT#  ZXNCROPX&  ZXNCROPW&    ZXNGETINFO h&, Info AS VIDINFO
+'  ZXNFORMAT%(h&)           ZXNISMOVIE%(file$)
+'
+'  Driven by a timer: call ZXNTICK from ON TIMER (PLVTICK in PL_VIDEO.BM does).
+'  The sound is the clock: the picture follows _SNDGETPOS.  A silent file runs
+'  on the system timer.
+'
+'  FILE LAYOUT: no header, frames back to back (each a whole number of 512 byte
+'  sectors):  sound (unsigned 8 bit, stereo left then right), zeros to the end
+'  of the sound area, the palette (formats 0, 2, 4: 512 bytes, per colour
+'  RRRGGGBB then the 9th blue bit in bit 0), the picture (one byte a pixel:
+'  formats 4 and 5 line by line, the others column by column, each column top
+'  to bottom; without a palette the byte is the colour, RRRGGGBB).
+'
+'  fmt  picture   fps   sound a frame      area  palette  frame bytes
+'  0    320x240   50/3  933 stereo         2048  yes      79360
+'  1    320x240   50/3  933 stereo         2048  no       78848
+'  2    256x240   50/3  1866 stereo        4096  yes      66048
+'  3    256x240   50/3  1866 stereo        4096  no       65536
+'  4    256x192   25    933 mono           1024  yes      50688
+'  5    256x192   25    933 mono           1024  no       50176
+'
+'  A .VID says nothing about its format: like .playvid, ZXN_DETECT tries 0 to 5
+'  on the file size, and here also checks the first frame (the padding after
+'  the sound is zeros, a palette's second bytes hold only bit 0 and bit 7) so a
+'  size that two formats fit is told apart.  Files starting "F256" are K2 .vid.
+'=============================================================================
+
+Const ZXN_MAX_VIDEOS = 8
+Const ZXN_STOPPED = 0
+Const ZXN_PLAYING = 1
+Const ZXN_PAUSED = 2
+Const VID_TYPE_ZXN = 7 ' PLAYMOVIES-VID's own type number (the generic library has 1-5, R88 is 6)
+
+Type ZXNH_SLOT
+    InUse As Integer
+    Fn As Integer
+    State As Integer
+    Looping As Integer
+    NewFrame As Integer
+    Fmt As Integer ' 0 to 5
+    W As Long
+    H As Long
+    Cols As Integer ' column by column
+    Pal As Integer ' a palette in each frame
+    Area As Long ' sound area bytes
+    FB As Long ' bytes a frame
+    Spf As Long ' samples a frame (each channel)
+    Ch As Long
+    TrueFPS As Double
+    NumFrames As Long
+    Rate As Long ' sound rate (Hz)
+    SndBytes As _Integer64
+    FrameIdx As Long ' frame on screen (-1: none yet)
+    Img As Long
+    SndH As Long
+    Volume As Single
+    LimitSec As Double
+    ClockBase As Double
+    ClockT0 As Double
+    FileSize As _Integer64
+    Title As String * 64
+End Type
+
+Dim Shared ZXNX(1 To ZXN_MAX_VIDEOS) As ZXNH_SLOT
+Dim Shared ZXN_BLANK As ZXNH_SLOT
+Dim Shared ZXN_LOCK As Integer
+Dim Shared ZXN_ERRMSG As String
+ReDim Shared ZXN_PIX(0 To 0) As _Unsigned Long
+
+'=============================================================================
+'  PUBLIC API
+'=============================================================================
+
+Function ZXNISMOVIE% (FileName$)
+    ZXNISMOVIE = (ZXN_DETECT(FileName$) >= 0)
+End Function
+
+Function ZXNOPEN& (FileName$)
+    ZXN_LOCK = ZXN_LOCK + 1
+    ZXNOPEN = ZXN_OPEN_INT(FileName$)
+    ZXN_LOCK = ZXN_LOCK - 1
+End Function
+
+Sub ZXNPLAY (h As Long)
+    If Not ZXN_VALID(h) Then Exit Sub
+    ZXN_LOCK = ZXN_LOCK + 1
+    ZXN_PLAY_INT h, 0
+    ZXN_LOCK = ZXN_LOCK - 1
+End Sub
+
+Sub ZXNLOOP (h As Long)
+    If Not ZXN_VALID(h) Then Exit Sub
+    ZXN_LOCK = ZXN_LOCK + 1
+    ZXN_PLAY_INT h, -1
+    ZXN_LOCK = ZXN_LOCK - 1
+End Sub
+
+Sub ZXNPAUSE (h As Long)
+    If Not ZXN_VALID(h) Then Exit Sub
+    ZXN_LOCK = ZXN_LOCK + 1
+    If ZXNX(h).State = ZXN_PLAYING Then
+        ZXNX(h).ClockBase = ZXN_CLOCK#(h)
+        If ZXNX(h).SndH > 0 Then _SndPause ZXNX(h).SndH
+        ZXNX(h).State = ZXN_PAUSED
+    End If
+    ZXN_LOCK = ZXN_LOCK - 1
+End Sub
+
+Sub ZXNSTOP (h As Long)
+    If Not ZXN_VALID(h) Then Exit Sub
+    ZXN_LOCK = ZXN_LOCK + 1
+    If ZXNX(h).SndH > 0 Then _SndStop ZXNX(h).SndH
+    ZXNX(h).State = ZXN_STOPPED
+    ZXN_SEEK h, 0
+    ZXN_LOCK = ZXN_LOCK - 1
+End Sub
+
+Sub ZXNSETPOS (h As Long, Secs As Single)
+    Dim T As Double
+    If Not ZXN_VALID(h) Then Exit Sub
+    ZXN_LOCK = ZXN_LOCK + 1
+    T = Secs
+    If T < 0 Then T = 0
+    If T > ZXNLEN(h) Then T = ZXNLEN(h)
+    ZXN_SEEK h, T
+    ZXN_LOCK = ZXN_LOCK - 1
+End Sub
+
+Sub ZXNVOL (h As Long, Vol As Single)
+    If Not ZXN_VALID(h) Then Exit Sub
+    If Vol < 0 Then Vol = 0
+    If Vol > 1 Then Vol = 1
+    ZXNX(h).Volume = Vol
+    If ZXNX(h).SndH > 0 Then _SndVol ZXNX(h).SndH, Vol
+End Sub
+
+Sub ZXNLIMIT (h As Long, Secs As Single)
+    If Not ZXN_VALID(h) Then Exit Sub
+    ZXNX(h).LimitSec = Secs
+End Sub
+
+Sub ZXNCLOSE (h As Long)
+    If Not ZXN_VALID(h) Then Exit Sub
+    ZXN_LOCK = ZXN_LOCK + 1
+    ZXN_CLOSE_INT h
+    ZXN_LOCK = ZXN_LOCK - 1
+End Sub
+
+Sub ZXNCLOSEALL
+    Dim h As Long
+    ZXN_LOCK = ZXN_LOCK + 1
+    For h = 1 To ZXN_MAX_VIDEOS
+        If ZXNX(h).InUse Then ZXN_CLOSE_INT h
+    Next
+    ZXN_LOCK = ZXN_LOCK - 1
+End Sub
+
+Function ZXNPLAYING% (h As Long)
+    ZXNPLAYING = 0
+    If Not ZXN_VALID(h) Then Exit Function
+    ZXNPLAYING = (ZXNX(h).State = ZXN_PLAYING)
+End Function
+
+Function ZXNPAUSED% (h As Long)
+    ZXNPAUSED = 0
+    If Not ZXN_VALID(h) Then Exit Function
+    ZXNPAUSED = (ZXNX(h).State = ZXN_PAUSED)
+End Function
+
+Function ZXNLEN# (h As Long)
+    ZXNLEN = 0
+    If Not ZXN_VALID(h) Then Exit Function
+    ZXNLEN = ZXNX(h).NumFrames / ZXNX(h).TrueFPS
+End Function
+
+Function ZXNGETPOS# (h As Long)
+    ZXNGETPOS = 0
+    If Not ZXN_VALID(h) Then Exit Function
+    If ZXNX(h).FrameIdx > 0 Then ZXNGETPOS = ZXNX(h).FrameIdx / ZXNX(h).TrueFPS
+End Function
+
+Function ZXNIMAGE& (h As Long)
+    ZXNIMAGE = 0
+    If ZXN_VALID(h) Then ZXNIMAGE = ZXNX(h).Img
+End Function
+
+Function ZXNWIDTH& (h As Long)
+    ZXNWIDTH = 0
+    If ZXN_VALID(h) Then ZXNWIDTH = ZXNX(h).W
+End Function
+
+Function ZXNHEIGHT& (h As Long)
+    ZXNHEIGHT = 0
+    If ZXN_VALID(h) Then ZXNHEIGHT = ZXNX(h).H
+End Function
+
+Function ZXNFPS# (h As Long)
+    ZXNFPS = 0
+    If ZXN_VALID(h) Then ZXNFPS = ZXNX(h).TrueFPS
+End Function
+
+Function ZXNFRAMES& (h As Long)
+    ZXNFRAMES = 0
+    If ZXN_VALID(h) Then ZXNFRAMES = ZXNX(h).NumFrames
+End Function
+
+Function ZXNFRAME& (h As Long)
+    ZXNFRAME = 0
+    If Not ZXN_VALID(h) Then Exit Function
+    If ZXNX(h).FrameIdx > 0 Then ZXNFRAME = ZXNX(h).FrameIdx
+End Function
+
+Function ZXNNEWFRAME% (h As Long)
+    ZXNNEWFRAME = 0
+    If Not ZXN_VALID(h) Then Exit Function
+    If ZXNX(h).NewFrame Then
+        ZXNX(h).NewFrame = 0
+        ZXNNEWFRAME = -1
+    End If
+End Function
+
+Function ZXNERROR$
+    ZXNERROR = ZXN_ERRMSG
+End Function
+
+' square pixels: the picture's own shape
+Function ZXNHINT$ (h As Long)
+    ZXNHINT = ""
+    If Not ZXN_VALID(h) Then Exit Function
+    If ZXNASPECT(h) >= 1.55 Then ZXNHINT = "W" Else ZXNHINT = "N"
+End Function
+
+Function ZXNASPECT# (h As Long)
+    ZXNASPECT = 0
+    If Not ZXN_VALID(h) Then Exit Function
+    ZXNASPECT = ZXNX(h).W / ZXNX(h).H
+End Function
+
+Function ZXNCROPX& (h As Long)
+    ZXNCROPX = 0
+End Function
+
+Function ZXNCROPW& (h As Long)
+    ZXNCROPW = 0
+    If ZXN_VALID(h) Then ZXNCROPW = ZXNX(h).W
+End Function
+
+' Fill an info record for the player's information screen
+Sub ZXNGETINFO (h As Long, Inf As VIDINFO)
+    Dim Blank As VIDINFO
+    Inf = Blank
+    If Not ZXN_VALID(h) Then Exit Sub
+    Inf.Lib = VID_TYPE_ZXN
+    Inf.VType = ZXNX(h).Fmt
+    Inf.NumFrames = ZXNX(h).NumFrames
+    Inf.FrameW = ZXNX(h).W
+    Inf.FrameH = ZXNX(h).H
+    Inf.BPP = 8
+    Inf.FPSTrue = ZXNX(h).TrueFPS
+    Inf.FPSEncoded = ZXNX(h).TrueFPS
+    Inf.FPSByte = _Round(ZXNX(h).TrueFPS)
+    Inf.Length = ZXNLEN(h)
+    Inf.Hint = ZXNHINT$(h)
+    Inf.PalBits = 9
+    Inf.FrameBufSize = ZXNX(h).FB
+    If ZXNX(h).Pal Then Inf.PalBufSize = 512
+    Inf.Channels = ZXNX(h).Ch
+    Inf.SampleRate = ZXNX(h).Rate
+    Inf.AudioFileSize = ZXNX(h).SndBytes
+    Inf.AudioFrameSize = ZXNX(h).Area
+    Inf.Codec = "VID format" + Str$(ZXNX(h).Fmt)
+    Inf.Title = _Trim$(ZXNX(h).Title)
+    Inf.AudioDesc = "PCM 8 bit " + Mid$("mono  stereo", ZXNX(h).Ch * 6 - 5, 6)
+    Inf.AudioDesc = _Trim$(Inf.AudioDesc) + ", " + _Trim$(Str$(ZXNX(h).Rate)) + " Hz"
+End Sub
+
+' the .playvid format (0 to 5) of an open video
+Function ZXNFORMAT% (h As Long)
+    ZXNFORMAT = -1
+    If ZXN_VALID(h) Then ZXNFORMAT = ZXNX(h).Fmt
+End Function
+
+'=============================================================================
+'  TIMER HANDLER
+'=============================================================================
+
+Sub ZXNTICK
+    Dim h As Long, Want As Long, T As Double
+    If ZXN_LOCK > 0 Then Exit Sub
+    ZXN_LOCK = ZXN_LOCK + 1
+    For h = 1 To ZXN_MAX_VIDEOS
+        If ZXNX(h).InUse Then
+            If ZXNX(h).State = ZXN_PLAYING Then
+                T = ZXN_CLOCK#(h)
+                Want = Int(T * ZXNX(h).TrueFPS)
+                If Want > ZXNX(h).NumFrames - 1 Then Want = ZXNX(h).NumFrames - 1
+                ' every record stands alone: show the frame that is due
+                If Want <> ZXNX(h).FrameIdx Then ZXN_SHOW h, Want
+                If ZXN_ENDED(h, T) Then
+                    If ZXNX(h).Looping Then
+                        ZXN_SEEK h, 0
+                        ZXN_START h
+                    Else
+                        ZXNX(h).State = ZXN_STOPPED
+                        If ZXNX(h).SndH > 0 Then _SndStop ZXNX(h).SndH
+                    End If
+                End If
+            End If
+        End If
+    Next
+    ZXN_LOCK = ZXN_LOCK - 1
+End Sub
+
+'=============================================================================
+'  INTERNALS
+'=============================================================================
+
+Function ZXN_VALID% (h As Long)
+    ZXN_VALID = 0
+    If h < 1 Or h > ZXN_MAX_VIDEOS Then Exit Function
+    ZXN_VALID = ZXNX(h).InUse
+End Function
+
+Function ZXN_NOW# ()
+    ZXN_NOW = Timer(.001)
+End Function
+
+' Seconds played: the sound's position, or the system clock for a silent file
+Function ZXN_CLOCK# (h As Long)
+    Dim D As Double
+    If ZXNX(h).State <> ZXN_PLAYING Then ZXN_CLOCK = ZXNX(h).ClockBase: Exit Function
+    If ZXNX(h).SndH > 0 Then
+        If _SndPlaying(ZXNX(h).SndH) Then ZXN_CLOCK = _SndGetPos(ZXNX(h).SndH): Exit Function
+    End If
+    D = ZXN_NOW# - ZXNX(h).ClockT0
+    If D < 0 Then D = D + 86400 ' midnight
+    ZXN_CLOCK = ZXNX(h).ClockBase + D
+End Function
+
+Function ZXN_ENDED% (h As Long, T As Double)
+    ZXN_ENDED = 0
+    If ZXNX(h).LimitSec > 0 And T >= ZXNX(h).LimitSec Then ZXN_ENDED = -1: Exit Function
+    If ZXNX(h).FrameIdx < ZXNX(h).NumFrames - 1 Then Exit Function
+    ' last picture on screen: wait for its time (the sound runs on a few frames of silence)
+    If T < ZXNX(h).NumFrames / ZXNX(h).TrueFPS Then Exit Function
+    ZXN_ENDED = -1
+End Function
+
+' Start (or restart) the clock and the sound at ClockBase
+Sub ZXN_START (h As Long)
+    ZXNX(h).ClockT0 = ZXN_NOW#
+    ZXNX(h).State = ZXN_PLAYING
+    If ZXNX(h).SndH > 0 Then
+        _SndPlay ZXNX(h).SndH
+        _SndSetPos ZXNX(h).SndH, ZXNX(h).ClockBase
+    End If
+End Sub
+
+' the format's numbers (pairs: 0/1, 2/3, 4/5 differ only in the palette)
+Function ZXN_FB& (F As Integer)
+    Dim W As Long, H As Long, A As Long
+    ZXN_GEOM F, W, H, A
+    ZXN_FB = A + W * H + 512 * Abs(F Mod 2 = 0)
+End Function
+
+Sub ZXN_GEOM (F As Integer, W As Long, H As Long, Area As Long)
+    Select Case F \ 2
+        Case 0: W = 320: H = 240: Area = 2048
+        Case 1: W = 256: H = 240: Area = 4096
+        Case Else: W = 256: H = 192: Area = 1024
+    End Select
+End Sub
+
+' the format of a .VID file, -1 if it is not one
+Function ZXN_DETECT% (FileName$)
+    Dim Fn As Integer, L As _Integer64, F As Integer, W As Long, H As Long, A As Long, FB As Long
+    Dim B$, I As Long, SB As Long, OK As Integer, First As Integer
+    ZXN_DETECT = -1
+    If InStr(FileName$, "://") > 0 Then Exit Function
+    If UCase$(Right$(FileName$, 4)) <> ".VID" Then Exit Function
+    If Not _FileExists(FileName$) Then Exit Function
+    Fn = FreeFile
+    Open FileName$ For Binary Access Read As Fn
+    L = LOF(Fn)
+    First = -1
+    If L >= 50176 Then
+        B$ = Space$(79360)
+        Get Fn, 1, B$
+        If Left$(B$, 4) <> "F256" Then ' a K2 .vid
+            For F = 0 To 5
+                FB = ZXN_FB(F)
+                If L Mod FB = 0 Then
+                    If First < 0 Then First = F
+                    ZXN_GEOM F, W, H, A
+                    If F \ 2 = 1 Then SB = 3732 Else SB = 933 * (2 + (F \ 2 = 2))
+                    OK = -1
+                    For I = SB + 1 To A
+                        If Asc(B$, I) <> 0 Then OK = 0: Exit For
+                    Next
+                    If OK And F Mod 2 = 0 Then
+                        For I = 0 To 255
+                            If (Asc(B$, A + I * 2 + 2) And &H7E) <> 0 Then OK = 0: Exit For
+                        Next
+                    End If
+                    If OK Then ZXN_DETECT = F: Close Fn: Exit Function
+                End If
+            Next
+            ZXN_DETECT = First ' (.playvid's rule: the first format the size fits)
+        End If
+    End If
+    Close Fn
+End Function
+
+Function ZXN_OPEN_INT& (FileName$)
+    Dim h As Long, I As Long, Fn As Integer, F As Integer, N As Long
+    Dim Snd$, NA As _Integer64, Chunk$, SB As Long, P As _Integer64, Wav$
+    ZXN_OPEN_INT = 0
+    ZXN_ERRMSG = ""
+    For I = 1 To ZXN_MAX_VIDEOS
+        If Not ZXNX(I).InUse Then h = I: Exit For
+    Next
+    If h = 0 Then ZXN_ERRMSG = "No free ZX Next video handles (max" + Str$(ZXN_MAX_VIDEOS) + ")": Exit Function
+    If Not _FileExists(FileName$) Then ZXN_ERRMSG = "File not found: " + FileName$: Exit Function
+    F = ZXN_DETECT(FileName$)
+    If F < 0 Then ZXN_ERRMSG = "Not a ZX Spectrum Next .VID (its size fits none of the six formats)": Exit Function
+
+    Fn = FreeFile
+    Open FileName$ For Binary Access Read As Fn
+    ZXNX(h) = ZXN_BLANK
+    ZXNX(h).FileSize = LOF(Fn)
+    ZXNX(h).Fmt = F
+    ZXN_GEOM F, ZXNX(h).W, ZXNX(h).H, ZXNX(h).Area
+    ZXNX(h).Cols = (F \ 2 <> 2)
+    ZXNX(h).Pal = (F Mod 2 = 0)
+    ZXNX(h).FB = ZXN_FB(F)
+    If F \ 2 = 2 Then
+        ZXNX(h).TrueFPS = 25: ZXNX(h).Ch = 1: ZXNX(h).Spf = 933: ZXNX(h).Rate = 23325
+    Else
+        ZXNX(h).TrueFPS = 50 / 3: ZXNX(h).Ch = 2
+        If F \ 2 = 1 Then ZXNX(h).Spf = 1866 Else ZXNX(h).Spf = 933
+        ZXNX(h).Rate = ZXNX(h).Spf * 50 \ 3
+    End If
+    ZXNX(h).NumFrames = ZXNX(h).FileSize \ ZXNX(h).FB
+    ZXNX(h).Title = GetFileName$(FileName$)
+
+    ' the sound: each frame's samples, joined
+    SB = ZXNX(h).Spf * ZXNX(h).Ch
+    Snd$ = Space$(CDbl(ZXNX(h).NumFrames) * SB): NA = 0
+    Chunk$ = Space$(SB)
+    For I = 0 To ZXNX(h).NumFrames - 1
+        P = CDbl(I) * ZXNX(h).FB
+        Get Fn, P + 1, Chunk$
+        Mid$(Snd$, NA + 1, SB) = Chunk$
+        NA = NA + SB
+    Next
+    ZXNX(h).SndBytes = NA
+
+    ZXNX(h).InUse = -1
+    ZXNX(h).Fn = Fn
+    ZXNX(h).Volume = 1
+    ZXNX(h).FrameIdx = -1
+    ZXNX(h).Img = _NewImage(ZXNX(h).W, ZXNX(h).H, 32)
+    If UBound(ZXN_PIX) < ZXNX(h).W * ZXNX(h).H - 1 Then ReDim ZXN_PIX(0 To ZXNX(h).W * ZXNX(h).H - 1) As _Unsigned Long
+    If NA > 0 Then
+        ' a WAV in memory: 8 bit WAV is unsigned, as the movie's samples are
+        Wav$ = "RIFF" + MKL$(36 + NA) + "WAVEfmt " + MKL$(16) + MKI$(1) + MKI$(ZXNX(h).Ch) + MKL$(ZXNX(h).Rate) + MKL$(ZXNX(h).Rate * ZXNX(h).Ch) + MKI$(ZXNX(h).Ch) + MKI$(8) + "data" + MKL$(NA) + Snd$
+        Snd$ = ""
+        ZXNX(h).SndH = _SndOpen(Wav$, "memory")
+        If ZXNX(h).SndH > 0 Then _SndVol ZXNX(h).SndH, 1 Else ZXNX(h).SndH = 0 ' no sound device: play silent
+    End If
+    Wav$ = ""
+    ZXNX(h).State = ZXN_STOPPED
+    ZXN_SEEK h, 0
+    ZXN_OPEN_INT = h
+End Function
+
+Sub ZXN_CLOSE_INT (h As Long)
+    ' stop first: _SNDCLOSE alone lets a playing sound run on to its end
+    If ZXNX(h).SndH > 0 Then _SndStop ZXNX(h).SndH: _SndClose ZXNX(h).SndH
+    If ZXNX(h).Img < -1 Then _FreeImage ZXNX(h).Img
+    Close ZXNX(h).Fn
+    ZXNX(h) = ZXN_BLANK
+End Sub
+
+Sub ZXN_PLAY_INT (h As Long, LoopIt As Integer)
+    ZXNX(h).Looping = LoopIt
+    Select Case ZXNX(h).State
+        Case ZXN_PAUSED
+            ZXNX(h).ClockT0 = ZXN_NOW#
+            ZXNX(h).State = ZXN_PLAYING
+            If ZXNX(h).SndH > 0 Then _SndPlay ZXNX(h).SndH
+        Case ZXN_STOPPED
+            If ZXNX(h).FrameIdx >= ZXNX(h).NumFrames - 1 Then ZXN_SEEK h, 0
+            ZXN_START h
+    End Select
+End Sub
+
+' Go to a time: the picture of that frame, the clock and the sound
+Sub ZXN_SEEK (h As Long, Secs As Double)
+    Dim Fr As Long
+    Fr = Int(Secs * ZXNX(h).TrueFPS)
+    If Fr > ZXNX(h).NumFrames - 1 Then Fr = ZXNX(h).NumFrames - 1
+    If Fr < 0 Then Fr = 0
+    ZXNX(h).ClockBase = Secs
+    ZXNX(h).ClockT0 = ZXN_NOW#
+    If ZXNX(h).SndH > 0 Then
+        If ZXNX(h).State = ZXN_PLAYING Or ZXNX(h).State = ZXN_PAUSED Then _SndSetPos ZXNX(h).SndH, Secs
+    End If
+    ZXN_SHOW h, Fr
+End Sub
+
+' a 3 bit channel as the Next shows it
+Function ZXN_C8& (V As Long)
+    ZXN_C8 = (V * 255 + 3) \ 7
+End Function
+
+' Show frame Fr: its palette (or the fixed colours) and pixels into ZXNIMAGE
+Sub ZXN_SHOW (h As Long, Fr As Long)
+    Dim B$, I As Long, Lut(0 To 255) As _Unsigned Long, N As Long, Hi As Long, Lo As Long, Bl As Long
+    Dim mi As _MEM, mp As _MEM, P As _Integer64, Pix As Long, FW As Long, FH As Long, X As Long, Y As Long
+    If Fr < 0 Or Fr >= ZXNX(h).NumFrames Then Exit Sub
+    FW = ZXNX(h).W: FH = ZXNX(h).H: Pix = FW * FH
+    B$ = Space$(ZXNX(h).FB)
+    P = CDbl(Fr) * ZXNX(h).FB
+    Get ZXNX(h).Fn, P + 1, B$
+    N = ZXNX(h).Area
+    If ZXNX(h).Pal Then
+        For I = 0 To 255
+            Hi = Asc(B$, N + I * 2 + 1): Lo = Asc(B$, N + I * 2 + 2)
+            Lut(I) = _RGB32(ZXN_C8(Hi \ 32), ZXN_C8((Hi \ 4) And 7), ZXN_C8((Hi And 3) * 2 + (Lo And 1)))
+        Next
+        N = N + 512
+    Else
+        For I = 0 To 255
+            Bl = (I And 3) * 2 - ((I And 3) <> 0) ' the 9th blue bit: B1 or B0
+            Lut(I) = _RGB32(ZXN_C8(I \ 32), ZXN_C8((I \ 4) And 7), ZXN_C8(Bl))
+        Next
+    End If
+    N = N + 1
+    $Checking:Off
+    If ZXNX(h).Cols Then
+        For X = 0 To FW - 1
+            For Y = 0 To FH - 1
+                ZXN_PIX(Y * FW + X) = Lut(Asc(B$, N + X * FH + Y))
+            Next
+        Next
+    Else
+        For I = 0 To Pix - 1
+            ZXN_PIX(I) = Lut(Asc(B$, N + I))
+        Next
+    End If
+    $Checking:On
+    mi = _MemImage(ZXNX(h).Img)
+    mp = _Mem(ZXN_PIX())
+    _MemCopy mp, mp.OFFSET, Pix * 4 To mi, mi.OFFSET
+    _MemFree mp
+    _MemFree mi
+    ZXNX(h).FrameIdx = Fr
+    ZXNX(h).NewFrame = -1
+End Sub

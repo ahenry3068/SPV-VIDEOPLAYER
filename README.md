@@ -24,6 +24,13 @@ PLAYMOVIES-VID [-PLAY] file [file ...]
 - Plays **MEGA65 Juggle65** `.JGL` videos (320 x 200, 256 colours, Lossless or Cinema, PCM or ADPCM sound,
   `JGL-HANDLES.BM`), as made by the Maker's MEGA65 output and Tiwaz's `juggle65`
   ([Juggle65](https://github.com/TiwazM/Juggle65), MIT, by Tiwaz). SID tunes in a stream are not played.
+- Plays **MiSTer** `.DAT` movies (R88MOVIE: 320 x 240 or letterboxed, 255 colours a frame, PCM sound,
+  `R88-HANDLES.BM`) for SlithyMatt's MiSTeRocket core, as made by the Maker's MiSTer output
+  ([ROCKET88-MOVIEPLAYER](https://github.com/ahenry3068/ROCKET88-MOVIEPLAYER)).
+- Plays **ZX Spectrum Next** `.VID` videos, all six formats of the `.playvid` dot command by Allen Albright
+  (aralbrec, part of NextZXOS): 320 x 240 or 256 x 240 at 16.7 fps with stereo sound, 256 x 192 at 25 fps
+  with mono, palette a frame or Layer 2's fixed colours (`ZXN-HANDLES.BM`), as made by the Maker's ZX
+  Spectrum Next output, its `nextvid.py` and em00k's MakeVid. The info screen shows the `.playvid` command.
 - Plays ordinary video files (MP4, MKV, AVI, WebM, MOV, streams) through **VLC 3.x**.
 - Several files make a play list (Previous / Next).
 - Window with a menu bar, seek slider with elapsed and total time, buttons for Open, Info,
