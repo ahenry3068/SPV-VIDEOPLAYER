@@ -37,6 +37,8 @@ Dim Shared PL_TITLETXT$ ' ... and that title
 Dim Shared PL_URLOPEN As Integer ' the Open file or URL panel is showing
 Dim Shared PL_RESTW As Long, PL_RESTH As Long
 Dim Shared PL_RESTUNTIL As Double, PL_RESTLAST As Double
+Dim Shared PL_WINX As Long, PL_WINY As Long ' window position before full screen (Linux / macOS put it back at 0,0)
+Dim Shared PL_MOVEN As Integer, PL_MVX As Long, PL_MVY As Long
 Dim Shared PL_THX As Long, PL_THY As Long, PL_THW As Long, PL_THH As Long
 Dim Shared PL_RSZPEND As Integer
 Dim Shared PL_RSZT As Double
@@ -197,6 +199,23 @@ Sub PL_SetMenus (v As Integer)
     PL_Vis mnuFile, v: PL_Vis mnuPlay, v: PL_Vis mnuView, v: PL_Vis mnuVideo, v: PL_Vis mnuHelp, v
 End Sub
 
+' after leaving full screen Linux (and maybe macOS) put the window at 0,0: move it
+' back. Some window managers add their border to the position, so if the window
+' lands a little off, the next try makes up the difference.
+Sub PL_RestorePos
+    Dim ax As Long, ay As Long, nx As Long, ny As Long
+    PL_MOVEN = PL_MOVEN - 1
+    ax = _ScreenX: ay = _ScreenY
+    If ax = PL_WINX And ay = PL_WINY Then PL_MOVEN = 0: Exit Sub
+    If PL_MVX = -32768 Or Abs(ax - PL_WINX) > 100 Or Abs(ay - PL_WINY) > 100 Then
+        nx = PL_WINX: ny = PL_WINY
+    Else
+        nx = PL_MVX - (ax - PL_WINX): ny = PL_MVY - (ay - PL_WINY)
+    End If
+    _ScreenMove nx, ny
+    PL_MVX = nx: PL_MVY = ny
+End Sub
+
 Sub PL_ToggleFS
     Dim fw As Long, fh As Long
     If PL_FS Then
@@ -209,6 +228,10 @@ Sub PL_ToggleFS
         Control(PlayerIF).Height = PL_WINH
         PL_RESTW = PL_WINW: PL_RESTH = PL_WINH
         PL_RESTUNTIL = Timer + 2: PL_RESTLAST = Timer
+        $If WIN Then
+        $Else
+            PL_MOVEN = 3: PL_MVX = -32768 ' (Windows puts the window back by itself)
+        $End If
         PL_Layout
         _Delay .1
         PL_RELAYOUT = Timer + 1.2
@@ -216,6 +239,7 @@ Sub PL_ToggleFS
         PL_Cap mnuFull, "Full screen"
     Else
         PL_WINW = Control(PlayerIF).Width: PL_WINH = Control(PlayerIF).Height
+        PL_WINX = _ScreenX: PL_WINY = _ScreenY
         fw = _DesktopWidth: fh = _DesktopHeight
         If fw < 640 Or fh < 480 Then fw = 1280: fh = 720
         If fw > 1920 Then fh = Int(fh * 1920 / fw): fw = 1920
@@ -1533,6 +1557,7 @@ Sub PL_Tick
             PL_RESTUNTIL = 0
         ElseIf Not PL_FS And Timer - PL_RESTLAST > .3 Then
             PL_RESTLAST = Timer
+            If PL_MOVEN > 0 Then PL_RestorePos
             If Control(PlayerIF).Width <> PL_RESTW Or Control(PlayerIF).Height <> PL_RESTH Then
                 Control(PlayerIF).Width = PL_RESTW
                 Control(PlayerIF).Height = PL_RESTH
