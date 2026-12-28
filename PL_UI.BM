@@ -39,6 +39,7 @@ Dim Shared PL_RESTW As Long, PL_RESTH As Long
 Dim Shared PL_RESTUNTIL As Double, PL_RESTLAST As Double
 Dim Shared PL_WINX As Long, PL_WINY As Long ' window position before full screen (Linux / macOS put it back at 0,0)
 Dim Shared PL_MOVEN As Integer, PL_MVX As Long, PL_MVY As Long
+Dim Shared PL_HIDDEN As Integer, PL_SHOWBY As Double ' window hidden while it is put back after full screen
 Dim Shared PL_THX As Long, PL_THY As Long, PL_THW As Long, PL_THH As Long
 Dim Shared PL_RSZPEND As Integer
 Dim Shared PL_RSZT As Double
@@ -216,10 +217,29 @@ Sub PL_RestorePos
     PL_MVX = nx: PL_MVY = ny
 End Sub
 
+' show the window again once its size (and on Linux / macOS its position) is back,
+' or after 1.5 seconds whatever happens. A window manager may place a window again
+' when it is shown, so the position is checked a few more times after.
+Sub PL_RestoreDone
+    Dim ok As Integer
+    ok = (Control(PlayerIF).Width = PL_RESTW And Control(PlayerIF).Height = PL_RESTH)
+    If PL_MOVEN > 0 Then ok = _FALSE
+    If Not ok And Timer < PL_SHOWBY Then Exit Sub
+    _ScreenShow
+    PL_HIDDEN = _FALSE
+    $If WIN Then
+    $Else
+        PL_MOVEN = 3
+        If PL_RESTUNTIL < Timer + 1 Then PL_RESTUNTIL = Timer + 1
+    $End If
+End Sub
+
 Sub PL_ToggleFS
     Dim fw As Long, fh As Long
     If PL_FS Then
         _FullScreen _Off
+        _ScreenHide ' (hidden until the size and position are back; shown by PL_RestoreDone)
+        PL_HIDDEN = _TRUE: PL_SHOWBY = Timer + 1.5
         PL_FS = _FALSE
         PL_SetMenus _TRUE
         PL_Vis CtlFR, _TRUE
@@ -239,6 +259,7 @@ Sub PL_ToggleFS
         PL_Cap mnuFull, "Full screen"
     Else
         PL_WINW = Control(PlayerIF).Width: PL_WINH = Control(PlayerIF).Height
+        If PL_HIDDEN Then _ScreenShow: PL_HIDDEN = _FALSE: PL_RESTUNTIL = 0: PL_MOVEN = 0
         PL_WINX = _ScreenX: PL_WINY = _ScreenY
         fw = _DesktopWidth: fh = _DesktopHeight
         If fw < 640 Or fh < 480 Then fw = 1280: fh = 720
@@ -1555,6 +1576,7 @@ Sub PL_Tick
     If PL_RESTUNTIL > 0 Then
         If Timer > PL_RESTUNTIL Then
             PL_RESTUNTIL = 0
+            If PL_HIDDEN Then _ScreenShow: PL_HIDDEN = _FALSE
         ElseIf Not PL_FS And Timer - PL_RESTLAST > .3 Then
             PL_RESTLAST = Timer
             If PL_MOVEN > 0 Then PL_RestorePos
@@ -1564,6 +1586,7 @@ Sub PL_Tick
                 PL_RSZPEND = _FALSE
                 PL_Layout
             End If
+            If PL_HIDDEN Then PL_RestoreDone
         End If
     End If
 
