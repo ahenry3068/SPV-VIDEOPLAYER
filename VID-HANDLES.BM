@@ -561,7 +561,7 @@ Sub VIDGETINFO (v As Long, Inf As VIDINFO)
         Inf.FPSEncoded = TVDX(s).FPS
         Inf.FPSTrue = TVDX(s).TrueFPS
         Inf.Length = TVDLEN(s)
-        Inf.Hint = "W"
+        Inf.Hint = TVDHINT(s)
         Inf.PalBits = 4
         Inf.FrameBufSize = 2 * TVDX(s).Half
         Inf.AudioFrameSize = TVDX(s).ABlock

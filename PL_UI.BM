@@ -531,7 +531,13 @@ Sub PL_BuildInfo
         PL_Row "Frames", PL_Commas(PINFO.NumFrames)
         PL_Blank
         PL_Row "Frame resolution", _Trim$(Str$(PINFO.FrameW)) + " x " + _Trim$(Str$(PINFO.FrameH)) + ", 16 colours"
-        PL_Row "Aspect ratio", "16:9"
+        Select Case PINFO.FrameH ' (the band on the Tandy's 4:3 screen)
+            Case 150: PL_Row "Aspect ratio", "16:9"
+            Case 166: PL_Row "Aspect ratio", "16:10"
+            Case 178: PL_Row "Aspect ratio", "3:2"
+            Case 200: PL_Row "Aspect ratio", "4:3  (full screen)"
+            Case Else: PL_Row "Aspect ratio", Left$(_Trim$(Str$(PLAY_AR)), 5) + " : 1"
+        End Select
         PL_Row "Frame size", PL_Commas(PINFO.FrameBufSize) + " bytes"
         PL_Blank
         PL_Row "Audio", "4 bit SN76496 volume, mono"

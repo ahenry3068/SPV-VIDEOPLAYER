@@ -17,7 +17,7 @@ PLAYMOVIES-VID [-PLAY] file [file ...]
 
 - Plays **SPV** videos of every type the Maker makes: X16 sprite and bitmap, high bandwidth,
   MS-DOS (13h, Mode X, 16 color, VESA 640 x 480 / 800 x 600), Amiga, and the desktop-only MJPG and WebP videos.
-- Plays **TVD** videos for the Tandy 1000 (160 x 150, 16 colours, `TVD-HANDLES.BM`).
+- Plays **TVD** videos for the Tandy 1000 (160 x 150 up to 160 x 200, 16 colours, `TVD-HANDLES.BM`).
 - Plays **WildBits K2** `.vid` videos (F256BMV1: hi-res 320 x 176 at 12 fps or lo-res 320 x 132 at 15 fps,
   255 colours, MP3 sound, `K2-HANDLES.BM`), as made by the Maker's WildBits K2 output and SprySloth's `convert.py`
   ([wildbits-mmu-video-player](https://github.com/cmassat/wildbits-mmu-video-player), by SprySloth).

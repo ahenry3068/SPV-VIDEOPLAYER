@@ -2,8 +2,9 @@ $IncludeOnce
 '=============================================================================
 '  TVD-HANDLES.BM    -    Tandy 1000 TVD video playback for QB64-PE
 '
-'  Plays the .TVD files made by tvdconv.py for the Tandy 1000 TX player
-'  (TPLAY.EXE): a 160 x 150, 16 colour picture shown at 16:9, and 4 bit
+'  Plays the .TVD files made by the X16 Movie Maker or tvdconv.py for the
+'  Tandy 1000 TX player (TPLAY.EXE): a 16 colour band of 160 x 150 (16:9)
+'  up to the full 160 x 200 screen (4:3), as the header gives, and 4 bit
 '  SN76496 "volume DAC" sound.  Same calling convention as SPV-HANDLES.BM:
 '
 '  h& = TVDOPEN(file$)      TVDPLAY h&        TVDLOOP h&       TVDPAUSE h&
@@ -29,13 +30,14 @@ $IncludeOnce
 '    14  word     audio block bytes (samples a frame, padded to sectors)
 '    16  word     half-frame bytes (6144)
 '    18  word     pre-roll: audio blocks stored before the first record
-'    20  word     band top line on the Tandy screen (25)
-'    22  word     band lines (150)
+'    20  word     band top line on the Tandy screen (25 for 150 lines, 0 for 200)
+'    22  word     band lines (150 to 200)
 '   512  pre-roll audio blocks 0 .. pre-roll - 1
 '        then one record a frame n:
 '           audio block n + pre-roll
-'           half 1: picture rows 1, 3, 5 ...  80 bytes a row
-'           half 2: picture rows 0, 2, 4 ...  80 bytes a row
+'           half 1: the rows on EVEN screen lines (top + row)  80 bytes a row
+'           half 2: the rows on ODD screen lines               80 bytes a row
+'           (top 25: half 1 = picture rows 1, 3, 5 ...; top 0: rows 0, 2, 4 ...)
 '   Pixels: 4 bits, left pixel in the high nibble, Tandy / CGA colours.
 '   Audio bytes: $90 OR attenuation a (2 dB steps, 15 = off).
 '=============================================================================
@@ -89,7 +91,7 @@ Dim Shared TVD_ERRMSG As String
 Dim Shared TVD_PATH(1 To TVD_MAX_VIDEOS) As String
 Dim Shared TVD_PAL(0 To 15) As _Unsigned Long
 Dim Shared TVD_AMP(0 To 15) As Single
-Dim Shared TVD_PIX(0 To 160 * 150 - 1) As _Unsigned Long
+Dim Shared TVD_PIX(0 To 160 * 200 - 1) As _Unsigned Long
 ReDim Shared TVD_PCM(0 To 2) As Single
 
 TVD_OUT_RATE = _SndRate
@@ -291,17 +293,18 @@ Function TVDERROR$
     TVDERROR = TVD_ERRMSG
 End Function
 
-' The picture is always shown at 16:9 (the band of the Tandy screen).
+' The band's shape on the Tandy's 4:3 screen: 160 x 150 is 16:9, 166 lines
+' 16:10, 178 lines 3:2, the full 200 lines 4:3.
 Function TVDHINT$ (h As Long)
     TVDHINT = ""
     If Not TVD_VALID(h) Then Exit Function
-    TVDHINT = "W"
+    If TVDASPECT(h) >= 1.55 Then TVDHINT = "W" Else TVDHINT = "N"
 End Function
 
 Function TVDASPECT# (h As Long)
     TVDASPECT = 0
     If Not TVD_VALID(h) Then Exit Function
-    TVDASPECT = 16 / 9
+    TVDASPECT = (4 / 3) * 200 / TVDX(h).Lines
 End Function
 
 Function TVDCROPX& (h As Long)
@@ -415,8 +418,9 @@ Function TVD_OPEN_INT& (FileName$)
     Get Fn, 19, W: TVDX(h).Preroll = W And &HFFFF&
     Get Fn, 21, W: TVDX(h).BandTop = W And &HFFFF&
     Get Fn, 23, W: TVDX(h).Lines = W And &HFFFF&
+    If TVDX(h).Lines = 0 Then TVDX(h).BandTop = 25: TVDX(h).Lines = 150 ' (no band given: the old 150 line band, as TPLAY)
     If TVDX(h).FPS < 1 Or TVDX(h).Rate < 1 Or TVDX(h).Spf < 1 Or TVDX(h).NumFrames < 1 _
-       Or TVDX(h).ABlock < TVDX(h).Spf Or TVDX(h).Lines < 2 Or TVDX(h).Lines > 150 _
+       Or TVDX(h).ABlock < TVDX(h).Spf Or TVDX(h).Lines < 2 Or TVDX(h).BandTop + TVDX(h).Lines > 200 Or (TVDX(h).Lines And 1) _
        Or TVDX(h).Half < (TVDX(h).Lines \ 2) * 80 Then
         Close Fn
         TVD_ERRMSG = "Bad TVD header"
@@ -563,7 +567,8 @@ Sub TVD_SHOW_FRAME (h As Long, Fr As Long)
 
     D = 0
     For R = 0 To TVDX(h).Lines - 1
-        If R And 1 Then O = (R \ 2) * 80 + 1 Else O = HB + (R \ 2) * 80 + 1
+        ' (row R is on screen line top + R: the even lines are in half 1)
+        If ((TVDX(h).BandTop + R) And 1) = 0 Then O = (R \ 2) * 80 + 1 Else O = HB + (R \ 2) * 80 + 1
         For X = 0 To 79
             V = Asc(B, O + X)
             TVD_PIX(D) = TVD_PAL(V \ 16)
