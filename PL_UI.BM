@@ -414,7 +414,7 @@ Sub PL_Blank
     INFV(INFN) = ""
 End Sub
 
-' header Extra byte 1:  J = JPEG frames, W = WebP frames, X = Desktop player only (X16 type), 0 = nothing special
+' header Extra byte 1:  J = JPEG frames, W = WebP frames, P = PNG frames, X = Desktop player only (X16 type), 0 = nothing special
 Sub PL_ReadExtra
     Dim f As Integer, b As String * 1
     PL_EXTRAFILE$ = VIDEO_FILE$
@@ -443,7 +443,11 @@ Sub PL_BuildInfo
         If VIDEO_IS_SPRITE Then
             T$ = T$ + "sprite based video"
         ElseIf IS_MJPG Then
-            If PL_EXTRA1$ = "W" Then T$ = T$ + "WebP based video" Else T$ = T$ + "JPEG based video"
+            Select Case PL_EXTRA1$
+                Case "W": T$ = T$ + "WebP based video"
+                Case "P": T$ = T$ + "PNG based video"
+                Case Else: T$ = T$ + "JPEG based video"
+            End Select
         Else
             T$ = T$ + "bitmap based video"
         End If

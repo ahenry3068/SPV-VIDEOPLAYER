@@ -115,7 +115,7 @@ Type VIDINFO
     VeraRate As Integer
     Kbps As Long ' K2: the MP3's bit rate
     ' plain text for showing the video to a user; blank where the format has no such thing
-    Codec As String * 16 ' picture coding (MEGA65 "Cinema" / "Lossless", K2 "F256BMV1", SPV "JPEG" / "WebP" frames)
+    Codec As String * 16 ' picture coding (MEGA65 "Cinema" / "Lossless", K2 "F256BMV1", SPV "JPEG" / "WebP" / "PNG" frames)
     Title As String * 32 ' the title stored in the file (MEGA65)
     AudioDesc As String * 64 ' the sound, in words (MEGA65, K2)
     TVStd As String * 4 ' "PAL" or "NTSC" when the file is made for one (MEGA65)
@@ -527,7 +527,11 @@ Sub VIDGETINFO (v As Long, Inf As VIDINFO)
         If Inf.Hint = "" Then Inf.Hint = " "
         Inf.IsMJPG = SPVX(s).IsMJPG
         If SPVX(s).IsMJPG Then
-            If Left$(SPVX(s).Hdr.EXTRA, 1) = "W" Then Inf.Codec = "WebP" Else Inf.Codec = "JPEG"
+            Select Case Left$(SPVX(s).Hdr.EXTRA, 1)
+                Case "W": Inf.Codec = "WebP"
+                Case "P": Inf.Codec = "PNG"
+                Case Else: Inf.Codec = "JPEG"
+            End Select
         End If
         Inf.IsSprite = SPVX(s).IsSprite
         Inf.IsVGA = SPVX(s).IsVGA
