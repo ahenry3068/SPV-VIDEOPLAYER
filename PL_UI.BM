@@ -414,7 +414,8 @@ Sub PL_Blank
     INFV(INFN) = ""
 End Sub
 
-' header Extra byte 1:  J = JPEG frames, W = WebP frames, P = PNG frames, X = Desktop player only (X16 type), 0 = nothing special
+' header Extra byte 1:  J = JPEG frames, W = WebP frames, P = 24 bit PNG frames, Q = 8 bit PNG frames,
+'                       X = Desktop player only (X16 type), 0 = nothing special
 Sub PL_ReadExtra
     Dim f As Integer, b As String * 1
     PL_EXTRAFILE$ = VIDEO_FILE$
@@ -445,7 +446,7 @@ Sub PL_BuildInfo
         ElseIf IS_MJPG Then
             Select Case PL_EXTRA1$
                 Case "W": T$ = T$ + "WebP based video"
-                Case "P": T$ = T$ + "PNG based video"
+                Case "P", "Q": T$ = T$ + "PNG based video"
                 Case Else: T$ = T$ + "JPEG based video"
             End Select
         Else
@@ -482,7 +483,9 @@ Sub PL_BuildInfo
         PL_Row "FPS encoded", Left$(_Trim$(Str$(VIDEO_FPS)), 6)
         PL_Row "FPS playing", Left$(_Trim$(Str$(TRUE_FPS)), 7)
         PL_Blank
-        If IS_MJPG Then
+        If IS_MJPG And PL_EXTRA1$ = "Q" Then
+            PL_Row "Color depth", "8 bpp (PNG frames, a palette each)"
+        ElseIf IS_MJPG Then
             PL_Row "Color depth", "24 bpp (24 bit frames, no palette)"
         Else
             T$ = _Trim$(Str$(PINFO.BPP)) + " bpp"

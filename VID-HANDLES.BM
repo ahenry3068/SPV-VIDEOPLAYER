@@ -529,7 +529,7 @@ Sub VIDGETINFO (v As Long, Inf As VIDINFO)
         If SPVX(s).IsMJPG Then
             Select Case Left$(SPVX(s).Hdr.EXTRA, 1)
                 Case "W": Inf.Codec = "WebP"
-                Case "P": Inf.Codec = "PNG"
+                Case "P", "Q": Inf.Codec = "PNG" ' (P 24 bit, Q 8 bit)
                 Case Else: Inf.Codec = "JPEG"
             End Select
         End If
